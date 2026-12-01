@@ -1,8 +1,10 @@
 package eu.darken.capod.profiles.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,46 +15,56 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.twotone.ArrowBack
-import androidx.compose.material.icons.twotone.Add
-import androidx.compose.material.icons.twotone.DragHandle
-import androidx.compose.material.icons.twotone.Tune
-import androidx.compose.material3.Card
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import eu.darken.capod.R
+import eu.darken.capod.common.appleui.AppleGroupedSection
+import eu.darken.capod.common.appleui.AppleTokens
 import eu.darken.capod.common.compose.Preview2
 import eu.darken.capod.common.compose.PreviewWrapper
 import eu.darken.capod.common.compose.ReorderableAutoScroll
 import eu.darken.capod.common.compose.plus
 import eu.darken.capod.common.compose.preview.MockPodDataProvider
-import eu.darken.capod.common.compose.reorderableItemModifier
 import eu.darken.capod.common.compose.rememberReorderableState
+import eu.darken.capod.common.compose.reorderableItemModifier
 import eu.darken.capod.common.error.ErrorEventHandler
 import eu.darken.capod.common.navigation.NavigationEventHandler
 import eu.darken.capod.pods.core.apple.PodModel
+import eu.darken.capod.pods.core.apple.artwork
 import eu.darken.capod.profiles.core.DeviceProfile
 import eu.darken.capod.profiles.core.ProfileId
 
@@ -83,6 +95,7 @@ fun DeviceManagerScreen(
     onDeviceSettings: (DeviceProfile) -> Unit = {},
     onReorder: (List<ProfileId>) -> Unit = {},
 ) {
+    val palette = AppleTokens.palette
     val lazyListState = rememberLazyListState()
     val reorderableState = rememberReorderableState(lazyListState, state.profiles) { it.id }
 
@@ -93,13 +106,24 @@ fun DeviceManagerScreen(
     ReorderableAutoScroll(reorderableState)
 
     Scaffold(
+        containerColor = palette.canvas,
         topBar = {
             TopAppBar(
-                title = { Text(text = stringResource(R.string.settings_devices_label)) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = palette.canvas,
+                    titleContentColor = palette.primaryInk,
+                    navigationIconContentColor = palette.primaryInk,
+                ),
+                title = {
+                    Text(
+                        text = stringResource(R.string.settings_devices_label),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.TwoTone.ArrowBack,
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = null,
                         )
                     }
@@ -107,9 +131,14 @@ fun DeviceManagerScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = onAddDevice) {
+            FloatingActionButton(
+                onClick = onAddDevice,
+                containerColor = palette.accent,
+                contentColor = Color.White,
+                shape = CircleShape,
+            ) {
                 Icon(
-                    imageVector = Icons.TwoTone.Add,
+                    imageVector = Icons.Rounded.Add,
                     contentDescription = stringResource(R.string.profiles_add_action),
                 )
             }
@@ -119,6 +148,7 @@ fun DeviceManagerScreen(
             EmptyState(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(palette.canvas)
                     .padding(innerPadding),
                 onAddDevice = onAddDevice,
             )
@@ -126,8 +156,11 @@ fun DeviceManagerScreen(
             val showDragHandles = reorderableState.items.size >= 2
             LazyColumn(
                 state = lazyListState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = innerPadding + PaddingValues(bottom = 88.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.canvas),
+                contentPadding = innerPadding + PaddingValues(top = 8.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 itemsIndexed(
                     items = reorderableState.items,
@@ -154,7 +187,7 @@ fun DeviceManagerScreen(
                 }
 
                 if (state.profiles.size >= 2) {
-                    item {
+                    item(key = "priority_hint") {
                         PriorityHint()
                     }
                 }
@@ -196,36 +229,47 @@ private fun EmptyState(
     modifier: Modifier = Modifier,
     onAddDevice: () -> Unit,
 ) {
+    val palette = AppleTokens.palette
     Column(
-        modifier = modifier.padding(32.dp),
+        modifier = modifier.padding(horizontal = 8.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+        AppleGroupedSection {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
                     text = stringResource(R.string.profiles_empty_title),
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.primaryInk,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = stringResource(R.string.profiles_empty_description),
                     style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondaryInk,
                 )
                 Spacer(modifier = Modifier.height(16.dp))
-                TextButton(onClick = onAddDevice) {
+                Button(
+                    onClick = onAddDevice,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                ) {
                     Icon(
-                        imageVector = Icons.TwoTone.Add,
+                        imageVector = Icons.Rounded.Add,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = stringResource(R.string.profiles_add_action))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.profiles_add_action),
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }
@@ -240,47 +284,74 @@ private fun ProfileRow(
     onDeviceSettings: () -> Unit = {},
     showDragHandle: Boolean = false,
 ) {
-    Row(
+    val palette = AppleTokens.palette
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = palette.cardSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
     ) {
-        Image(
-            painter = painterResource(R.drawable.popup_pro_hero),
-            contentDescription = null,
-            modifier = Modifier.size(60.dp),
-            contentScale = ContentScale.Fit,
-        )
-        Spacer(modifier = Modifier.width(16.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = profile.label,
-                style = MaterialTheme.typography.bodyLarge,
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painter = painterResource(profile.model.artwork.hero),
+                contentDescription = null,
+                modifier = Modifier.size(56.dp),
+                contentScale = ContentScale.Fit,
             )
-            Text(
-                text = profile.model.label,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        OutlinedIconButton(onClick = onDeviceSettings) {
-            Icon(
-                imageVector = Icons.TwoTone.Tune,
-                contentDescription = stringResource(R.string.device_settings_open_cd),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (showDragHandle) {
-            Icon(
-                imageVector = Icons.TwoTone.DragHandle,
-                contentDescription = stringResource(R.string.profiles_drag_handle_description),
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = profile.label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.primaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = profile.model.label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .padding(12.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(palette.recessedTrack),
+                contentAlignment = Alignment.Center,
+            ) {
+                IconButton(onClick = onDeviceSettings) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = stringResource(R.string.device_settings_open_cd),
+                        tint = palette.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            if (showDragHandle) {
+                Icon(
+                    imageVector = Icons.Rounded.DragHandle,
+                    contentDescription = stringResource(R.string.profiles_drag_handle_description),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .padding(10.dp),
+                    tint = palette.tertiaryInk,
+                )
+            }
         }
     }
 }
@@ -290,7 +361,7 @@ private fun PriorityHint() {
     Text(
         text = stringResource(R.string.profiles_priority_hint),
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        color = AppleTokens.palette.secondaryInk,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
     )
 }

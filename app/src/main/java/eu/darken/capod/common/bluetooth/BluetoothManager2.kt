@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
@@ -89,6 +90,23 @@ class BluetoothManager2 @Inject constructor(
     val scanner: BluetoothLeScanner?
         get() = adapter?.bluetoothLeScanner
 
+    @Volatile private var activeA2dpProxy: BluetoothProfile2? = null
+    @Volatile private var activeHeadsetProxy: BluetoothProfile2? = null
+
+    private fun setActiveProxy(profile: Int, proxy: BluetoothProfile2?) {
+        when (profile) {
+            BluetoothProfile.A2DP -> activeA2dpProxy = proxy
+            BluetoothProfile.HEADSET -> activeHeadsetProxy = proxy
+        }
+    }
+
+    private fun clearActiveProxyIfSame(profile: Int, proxy: BluetoothProfile2) {
+        when (profile) {
+            BluetoothProfile.A2DP -> if (activeA2dpProxy === proxy) activeA2dpProxy = null
+            BluetoothProfile.HEADSET -> if (activeHeadsetProxy === proxy) activeHeadsetProxy = null
+        }
+    }
+
     val isBluetoothEnabled: Flow<Boolean> = callbackFlow {
         send(manager.adapter?.isEnabled ?: false)
 
@@ -112,7 +130,15 @@ class BluetoothManager2 @Inject constructor(
         awaitClose { context.unregisterReceiver(receiver) }
     }
 
-    fun getBluetoothProfile(profile: Int = BluetoothProfile.HEADSET): Flow<BluetoothProfile2> = callbackFlow {
+    fun getBluetoothProfile(profile: Int = BluetoothProfile.HEADSET): Flow<BluetoothProfile2> =
+        observeBluetoothProfile(profile).filterNotNull()
+
+    /**
+     * Emits the active [BluetoothProfile2] when bound and emits `null` right before closing on
+     * [BluetoothProfile.ServiceListener.onServiceDisconnected] so downstream `flatMapLatest`
+     * immediately tears down its inner BroadcastReceiver flow and lets [monitorProfile] rebind.
+     */
+    private fun observeBluetoothProfile(profile: Int = BluetoothProfile.HEADSET): Flow<BluetoothProfile2?> = callbackFlow {
         log(TAG, VERBOSE) { "getBluetoothProfile(profile=$profile)" }
 
         val ownershipLock = Any()
@@ -139,7 +165,8 @@ class BluetoothManager2 @Inject constructor(
 
             override fun onServiceDisconnected(profile: Int) {
                 log(TAG, WARN) { "onServiceDisconnected(profile=$profile)" }
-                close()  // Close gracefully without exception to prevent crash
+                trySend(null)
+                close()  // Signal disconnect so flatMapLatest cancels the stale receiver and rebinds
             }
 
         }, profile)
@@ -160,117 +187,135 @@ class BluetoothManager2 @Inject constructor(
 
     private fun monitorProfile(
         profile: Int = BluetoothProfile.HEADSET
-    ): Flow<Set<BluetoothDevice>> = getBluetoothProfile(profile).flatMapLatest { bluetoothProfile ->
-        callbackFlow {
-            log(TAG, VERBOSE) { "monitorProfile(): for profile=$profile starting" }
+    ): Flow<Set<BluetoothDevice>> = flow {
+        while (true) {
+            var sawProxy = false
+            observeBluetoothProfile(profile).flatMapLatest { bluetoothProfile ->
+                if (bluetoothProfile == null) {
+                    setActiveProxy(profile, null)
+                    return@flatMapLatest emptyFlow()
+                }
+                sawProxy = true
+                callbackFlow {
+                    log(TAG, VERBOSE) { "monitorProfile(): for profile=$profile starting" }
+                    setActiveProxy(profile, bluetoothProfile)
 
-            try {
-                trySend(bluetoothProfile.connectedDevices)
-            } catch (e: Exception) {
-                log(TAG, ERROR) { "monitorProfile(): Error querying initial connected devices: $e" }
-                close(e)
-                return@callbackFlow
-            }
-
-            val action = if (profile == BluetoothProfile.A2DP) BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED
-                else BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED
-            val filter = IntentFilter(action)
-
-            val handlerThread = HandlerThread("BluetoothEventReceiver").apply { start() }
-            val handler = Handler(handlerThread.looper)
-
-            val receiver: BroadcastReceiver = object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) {
-                    log(TAG, VERBOSE) { "monitorProfile(): Bluetooth event (intent=$intent, extras=${intent.extras})" }
-
-                    if (intent.action == null) {
-                        log(TAG, ERROR) { "monitorProfile(): Bluetooth event without action?" }
-                        return
-                    }
-                    val device = intent.getParcelableExtra<BluetoothDevice?>(BluetoothDevice.EXTRA_DEVICE)
-                    if (device == null) {
-                        log(TAG, ERROR) { "monitorProfile(): Event is missing EXTRA_DEVICE" }
-                        return
+                    try {
+                        trySend(bluetoothProfile.connectedDevices)
+                    } catch (e: Exception) {
+                        log(TAG, ERROR) { "monitorProfile(): Error querying initial connected devices: $e" }
+                        close(e)
+                        return@callbackFlow
                     }
 
-                    this@callbackFlow.launch {
-                        if (intent.action != action) {
-                            log(TAG, WARN) { "Unknown action: ${intent.action}" }
-                            return@launch
+                    val action = if (profile == BluetoothProfile.A2DP) BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED
+                    else BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED
+                    val filter = IntentFilter(action)
+
+                    val handlerThread = HandlerThread("BluetoothEventReceiver").apply { start() }
+                    val handler = Handler(handlerThread.looper)
+
+                    val receiver: BroadcastReceiver = object : BroadcastReceiver() {
+                        override fun onReceive(context: Context, intent: Intent) {
+                            log(TAG, VERBOSE) { "monitorProfile(): Bluetooth event (intent=$intent, extras=${intent.extras})" }
+
+                            if (intent.action == null) {
+                                log(TAG, ERROR) { "monitorProfile(): Bluetooth event without action?" }
+                                return
+                            }
+                            val device = intent.getParcelableExtra<BluetoothDevice?>(BluetoothDevice.EXTRA_DEVICE)
+                            if (device == null) {
+                                log(TAG, ERROR) { "monitorProfile(): Event is missing EXTRA_DEVICE" }
+                                return
+                            }
+
+                            this@callbackFlow.launch {
+                                if (intent.action != action) {
+                                    log(TAG, WARN) { "Unknown action: ${intent.action}" }
+                                    return@launch
+                                }
+
+                                // Profile connection changed - query actual state from proxy
+                                val statePrevious = intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1)
+                                log(TAG) { "monitorProfile(): profile=$profile state changed for $device - previous: $statePrevious" }
+
+                                val stateNow = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+                                log(TAG) { "monitorProfile(): profile=$profile state changed for $device - now: $stateNow" }
+
+                                val currentDevices = try {
+                                    bluetoothProfile.connectedDevices
+                                } catch (e: Exception) {
+                                    log(TAG, ERROR) { "monitorProfile(): Error handling profile event: $e" }
+                                    // Log but continue - don't kill the whole Flow for one bad event
+                                    emptySet()
+                                }.toMutableSet()
+                                log(TAG) { "monitorProfile(): currentDevices: $currentDevices" }
+
+                                when (stateNow) {
+                                    BluetoothProfile.STATE_CONNECTING -> {
+                                        log(TAG) { "monitorProfile(): Currently connecting $device" }
+                                    }
+
+                                    BluetoothProfile.STATE_CONNECTED -> {
+                                        log(TAG) { "monitorProfile(): Device has connected $device" }
+                                        if (!currentDevices.contains(device)) {
+                                            log(
+                                                TAG,
+                                                VERBOSE
+                                            ) { "monitorProfile(): $device not in proxy yet, adding manually" }
+                                            currentDevices.add(device)
+                                        }
+                                        trySend(currentDevices)
+                                    }
+
+                                    BluetoothProfile.STATE_DISCONNECTING -> {
+                                        log(TAG) { "monitorProfile(): Currently DISconnecting $device" }
+                                    }
+
+                                    BluetoothProfile.STATE_DISCONNECTED -> {
+                                        log(TAG) { "monitorProfile(): Device has disconnected $device" }
+                                        if (currentDevices.contains(device)) {
+                                            log(
+                                                TAG,
+                                                VERBOSE
+                                            ) { "monitorProfile(): $device still in proxy, removing manually" }
+                                            currentDevices.remove(device)
+                                        }
+                                        trySend(currentDevices)
+                                    }
+                                }
+                            }
                         }
+                    }
 
-                        // Profile connection changed - query actual state from proxy
-                        val statePrevious = intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1)
-                        log(TAG) { "monitorProfile(): HEADSET profile state changed for $device - previous: $statePrevious" }
+                    try {
+                        context.registerReceiver(receiver, filter, null, handler)
+                    } catch (e: Exception) {
+                        log(TAG, ERROR) { "monitorProfile(): Failed to register receiver: $e" }
+                        handlerThread.quitSafely()
+                        close(e)
+                        return@callbackFlow
+                    }
 
-                        val stateNow = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
-                        log(TAG) { "monitorProfile(): HEADSET profile state changed for $device - now: $stateNow" }
-
-                        val currentDevices = try {
-                            bluetoothProfile.connectedDevices
+                    awaitClose {
+                        log(TAG, VERBOSE) { "monitorProfile(): profile=$profile closed." }
+                        clearActiveProxyIfSame(profile, bluetoothProfile)
+                        try {
+                            context.unregisterReceiver(receiver)
                         } catch (e: Exception) {
-                            log(TAG, ERROR) { "monitorProfile(): Error handling profile event: $e" }
-                            // Log but continue - don't kill the whole Flow for one bad event
-                            emptySet()
-                        }.toMutableSet()
-                        log(TAG) { "monitorProfile(): currentDevices: $currentDevices" }
-
-                        when (stateNow) {
-                            BluetoothProfile.STATE_CONNECTING -> {
-                                log(TAG) { "monitorProfile(): Currently connecting $device" }
-                            }
-
-                            BluetoothProfile.STATE_CONNECTED -> {
-                                log(TAG) { "monitorProfile(): Device has connected $device" }
-                                if (!currentDevices.contains(device)) {
-                                    log(
-                                        TAG,
-                                        VERBOSE
-                                    ) { "monitorProfile(): $device not in proxy yet, adding manually" }
-                                    currentDevices.add(device)
-                                }
-                                trySend(currentDevices)
-                            }
-
-                            BluetoothProfile.STATE_DISCONNECTING -> {
-                                log(TAG) { "monitorProfile(): Currently DISconnecting $device" }
-                            }
-
-                            BluetoothProfile.STATE_DISCONNECTED -> {
-                                log(TAG) { "monitorProfile(): Device has disconnected $device" }
-                                if (currentDevices.contains(device)) {
-                                    log(
-                                        TAG,
-                                        VERBOSE
-                                    ) { "monitorProfile(): $device still in proxy, removing manually" }
-                                    currentDevices.remove(device)
-                                }
-                                trySend(currentDevices)
-                            }
+                            log(TAG, ERROR) { "monitorProfile(): Error unregistering receiver: $e" }
+                        } finally {
+                            handlerThread.quitSafely()
                         }
                     }
                 }
-            }
+            }.collect { emit(it) }
 
-            try {
-                context.registerReceiver(receiver, filter, null, handler)
-            } catch (e: Exception) {
-                log(TAG, ERROR) { "monitorProfile(): Failed to register receiver: $e" }
-                handlerThread.quitSafely()
-                close(e)
-                return@callbackFlow
-            }
-
-            awaitClose {
-                log(TAG, VERBOSE) { "monitorProfile(): profile=$profile closed." }
-                try {
-                    context.unregisterReceiver(receiver)
-                } catch (e: Exception) {
-                    log(TAG, ERROR) { "monitorProfile(): Error unregistering receiver: $e" }
-                } finally {
-                    handlerThread.quitSafely()
-                }
-            }
+            // Profile proxy disconnected (e.g. Bluetooth service restarted in background).
+            // Re-acquire after a short pause instead of freezing connectedDevices / AutoConnect forever.
+            val retryDelayMs = if (sawProxy) 1_000L else 3_000L
+            log(TAG, WARN) { "monitorProfile(): profile=$profile ended, rebinding in ${retryDelayMs}ms" }
+            delay(retryDelayMs)
         }
     }
 
@@ -339,20 +384,13 @@ class BluetoothManager2 @Inject constructor(
     }
         .retryWhen { cause, attempt ->
             log(TAG, WARN) { "connectedDevices Flow failed (attempt ${attempt + 1}): $cause" }
-            when {
-                // BLUETOOTH_CONNECT not granted (or revoked). Keep retrying — the next
-                // attempt will succeed as soon as the user grants it. Terminating here
-                // would leave the stateIn StateFlow serving a stale emptyList() forever.
-                cause is SecurityException -> {
-                    delay(3_000L)
-                    true
-                }
-                attempt < 3 -> {
-                    delay(1000 * (attempt + 1))
-                    true
-                }
-                else -> false
+            val backoffMs = if (cause is SecurityException) {
+                3_000L
+            } else {
+                minOf(1_000L * (attempt + 1), 10_000L)
             }
+            delay(backoffMs)
+            true
         }
         .catch { e ->
             log(TAG, ERROR) { "connectedDevices Flow failed after retries: $e" }
@@ -382,10 +420,14 @@ class BluetoothManager2 @Inject constructor(
         .map<Set<BluetoothDevice>, Set<BluetoothAddress>?> { devices -> devices.map { it.address }.toSet() }
         .retryWhen { cause, attempt ->
             emit(null)
-            if (cause is SecurityException || attempt < 3) {
-                delay(if (cause is SecurityException) 3_000L else 1_000L * (attempt + 1))
-                true
-            } else false
+            val backoffMs = if (cause is SecurityException) {
+                3_000L
+            } else {
+                minOf(1_000L * (attempt + 1), 10_000L)
+            }
+            log(TAG, WARN) { "Profile $profile observation failed (attempt ${attempt + 1}), retrying in ${backoffMs}ms: $cause" }
+            delay(backoffMs)
+            true
         }
         .catch { e ->
             log(TAG, WARN) { "Profile $profile observation failed: $e" }
@@ -521,68 +563,109 @@ class BluetoothManager2 @Inject constructor(
 
     /** The guard may suspend to read coherent target authority within the timed proxy lifetime. */
     @android.annotation.SuppressLint("MissingPermission")
-    suspend fun requestAudioConnection(device: BluetoothDevice2, canConnect: suspend () -> Boolean = { true }): Boolean =
-        withTimeoutOrNull(2_000L) { getBluetoothProfile(BluetoothProfile.A2DP).map { profile ->
+    suspend fun requestAudioConnection(device: BluetoothDevice2, canConnect: suspend () -> Boolean = { true }): Boolean {
+        // Fast path: reuse already-bound live A2DP proxy from monitorProfile() for instant <5ms connect.
+        activeA2dpProxy?.let { cached ->
             currentCoroutineContext().ensureActive()
-            if (!canConnect()) return@map false
-            try {
-                val target = device.internal ?: return@map false
-                val method = profile.proxy.javaClass.getMethod("connect", BluetoothDevice::class.java)
-                currentCoroutineContext().ensureActive()
-                if (!canConnect()) return@map false
-                currentCoroutineContext().ensureActive()
-                (method.invoke(profile.proxy, target) as? Boolean) == true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                log(TAG, WARN) { "A2DP connection request failed: ${e.cause ?: e}" }
-                false
-            }
-        }.firstOrNull() } ?: false
+            if (!canConnect()) return false
+            val fastOutcome = tryConnectOnA2dpProxy(cached, device, canConnect)
+            if (fastOutcome != null) return fastOutcome
+            clearActiveProxyIfSame(BluetoothProfile.A2DP, cached)
+        }
+        return withTimeoutOrNull(2_000L) {
+            getBluetoothProfile(BluetoothProfile.A2DP).map { profile ->
+                tryConnectOnA2dpProxy(profile, device, canConnect) ?: false
+            }.firstOrNull()
+        } ?: false
+    }
 
-    suspend fun nudgeConnection(device: BluetoothDevice2, canConnect: suspend () -> Boolean = { true }): NudgeAttemptResult =
-        withTimeoutOrNull(2_000L) { getBluetoothProfile().map { bluetoothProfile ->
+    @android.annotation.SuppressLint("MissingPermission")
+    private suspend fun tryConnectOnA2dpProxy(
+        profile: BluetoothProfile2,
+        device: BluetoothDevice2,
+        canConnect: suspend () -> Boolean,
+    ): Boolean? {
+        currentCoroutineContext().ensureActive()
+        if (!canConnect()) return false
+        return try {
+            val target = device.internal ?: return false
+            val method = profile.proxy.javaClass.getMethod("connect", BluetoothDevice::class.java)
             currentCoroutineContext().ensureActive()
-            if (!canConnect()) return@map NudgeAttemptResult.Rejected
-            try {
-                log(TAG) { "Nudging Android connection to $device" }
+            if (!canConnect()) return false
+            currentCoroutineContext().ensureActive()
+            (method.invoke(profile.proxy, target) as? Boolean) == true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val cause = (e as? java.lang.reflect.InvocationTargetException)?.cause ?: e
+            log(TAG, WARN) { "A2DP connection request failed: $cause" }
+            if (cause is android.os.DeadObjectException || cause is IllegalStateException) null else false
+        }
+    }
 
-                val target = device.internal ?: return@map NudgeAttemptResult.Rejected
-                val connectMethod = bluetoothProfile.proxy.javaClass.getMethod(
-                    "connect", BluetoothDevice::class.java
-                ).apply { isAccessible = true }
+    suspend fun nudgeConnection(device: BluetoothDevice2, canConnect: suspend () -> Boolean = { true }): NudgeAttemptResult {
+        // Fast path: reuse already-bound live HEADSET proxy from monitorProfile() for instant <5ms nudge.
+        activeHeadsetProxy?.let { cached ->
+            currentCoroutineContext().ensureActive()
+            if (!canConnect()) return NudgeAttemptResult.Rejected
+            val fastOutcome = tryNudgeOnHeadsetProxy(cached, device, canConnect)
+            if (fastOutcome != null) return fastOutcome
+            clearActiveProxyIfSame(BluetoothProfile.HEADSET, cached)
+        }
+        return withTimeoutOrNull(2_000L) {
+            getBluetoothProfile().map { bluetoothProfile ->
+                tryNudgeOnHeadsetProxy(bluetoothProfile, device, canConnect) ?: NudgeAttemptResult.Rejected
+            }.firstOrNull()
+        } ?: NudgeAttemptResult.Rejected
+    }
 
-                currentCoroutineContext().ensureActive()
-                if (!canConnect()) return@map NudgeAttemptResult.Rejected
-                currentCoroutineContext().ensureActive()
-                val accepted = connectMethod.invoke(bluetoothProfile.proxy, target) as? Boolean ?: false
-                log(TAG) { "Nudged connection to $device — accepted=$accepted" }
-                if (accepted) NudgeAttemptResult.Accepted else NudgeAttemptResult.Rejected
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val isSecurityException = e is SecurityException ||
-                    (e is java.lang.reflect.InvocationTargetException && e.cause is SecurityException)
-                if (!isSecurityException) {
-                    Bugs.report(tag = TAG, "BluetoothHeadset.connect(device) is unavailable", exception = e)
-                    return@map NudgeAttemptResult.Rejected
-                }
-                // BLUETOOTH_CONNECT is only a runtime permission on Android 12+. On older
-                // versions a SecurityException can't be a missing-permission failure for that
-                // permission — it's hidden-API enforcement (e.g. MODIFY_PHONE_STATE) and we
-                // should persist BROKEN.
-                val missingBtConnect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    !Permission.BLUETOOTH_CONNECT.isGranted(context)
-                if (missingBtConnect) {
-                    log(TAG, WARN) { "nudgeConnection failed because BLUETOOTH_CONNECT is not granted" }
-                    NudgeAttemptResult.UnavailableMissingPermission
-                } else {
-                    log(TAG, ERROR) { "nudgeConnection is permanently unavailable on this device: $e" }
-                    Bugs.report(tag = TAG, "BluetoothHeadset.connect(device) is unavailable", exception = e)
-                    NudgeAttemptResult.UnavailableHiddenApi
-                }
+    private suspend fun tryNudgeOnHeadsetProxy(
+        bluetoothProfile: BluetoothProfile2,
+        device: BluetoothDevice2,
+        canConnect: suspend () -> Boolean,
+    ): NudgeAttemptResult? {
+        currentCoroutineContext().ensureActive()
+        if (!canConnect()) return NudgeAttemptResult.Rejected
+        return try {
+            log(TAG) { "Nudging Android connection to $device" }
+
+            val target = device.internal ?: return NudgeAttemptResult.Rejected
+            val connectMethod = bluetoothProfile.proxy.javaClass.getMethod(
+                "connect", BluetoothDevice::class.java
+            ).apply { isAccessible = true }
+
+            currentCoroutineContext().ensureActive()
+            if (!canConnect()) return NudgeAttemptResult.Rejected
+            currentCoroutineContext().ensureActive()
+            val accepted = connectMethod.invoke(bluetoothProfile.proxy, target) as? Boolean ?: false
+            log(TAG) { "Nudged connection to $device — accepted=$accepted" }
+            if (accepted) NudgeAttemptResult.Accepted else NudgeAttemptResult.Rejected
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val cause = (e as? java.lang.reflect.InvocationTargetException)?.cause ?: e
+            if (cause is android.os.DeadObjectException || cause is IllegalStateException) {
+                log(TAG, WARN) { "Cached headset proxy stale, falling back to fresh bind: $cause" }
+                return null
             }
-        }.firstOrNull() } ?: NudgeAttemptResult.Rejected
+            val isSecurityException = e is SecurityException ||
+                (e is java.lang.reflect.InvocationTargetException && e.cause is SecurityException)
+            if (!isSecurityException) {
+                Bugs.report(tag = TAG, "BluetoothHeadset.connect(device) is unavailable", exception = e)
+                return NudgeAttemptResult.Rejected
+            }
+            val missingBtConnect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                !Permission.BLUETOOTH_CONNECT.isGranted(context)
+            if (missingBtConnect) {
+                log(TAG, WARN) { "nudgeConnection failed because BLUETOOTH_CONNECT is not granted" }
+                NudgeAttemptResult.UnavailableMissingPermission
+            } else {
+                log(TAG, ERROR) { "nudgeConnection is permanently unavailable on this device: $e" }
+                Bugs.report(tag = TAG, "BluetoothHeadset.connect(device) is unavailable", exception = e)
+                NudgeAttemptResult.UnavailableHiddenApi
+            }
+        }
+    }
 
     companion object {
         private val TAG = logTag("Bluetooth", "Manager2")

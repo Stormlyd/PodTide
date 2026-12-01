@@ -5,8 +5,8 @@ import android.content.res.Configuration
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
-import android.widget.ProgressBar
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.glance.appwidget.ExperimentalGlanceRemoteViewsApi
@@ -59,7 +59,10 @@ class PhoneBatteryGlanceContentTest : BaseTest() {
                 }
                 (view.flatten().any { it.contentDescription == context.getString(eu.darken.capod.R.string.widget_phone_battery_label) }) shouldBe true
                 (view.flatten().any { it.contentDescription == context.getString(eu.darken.capod.R.string.widget_phone_charging_description) }) shouldBe true
-                (view.flatten().any { it is ProgressBar }) shouldBe true
+                (view.flatten().filterIsInstance<ImageView>().any {
+                    it.contentDescription == context.getString(eu.darken.capod.R.string.widget_phone_battery_label) &&
+                        it.drawable != null
+                }) shouldBe true
                 if (state is WidgetRenderState.Message) {
                     (texts.any { it == state.primaryText }) shouldBe true
                 }

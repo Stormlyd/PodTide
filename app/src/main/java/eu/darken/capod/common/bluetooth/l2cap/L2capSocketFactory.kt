@@ -1,70 +1,316 @@
 package eu.darken.capod.common.bluetooth.l2cap
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
+import android.os.ParcelUuid
 import eu.darken.capod.common.debug.logging.Logging.Priority.VERBOSE
+import eu.darken.capod.common.debug.logging.Logging.Priority.WARN
 import eu.darken.capod.common.debug.logging.log
 import eu.darken.capod.common.debug.logging.logTag
 import java.io.IOException
+import java.lang.reflect.Constructor
+import java.lang.reflect.InvocationTargetException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Creates BR/EDR L2CAP sockets for connecting to devices like AirPods.
+ * Creates BR/EDR L2CAP sockets for connecting to AirPods AAP (PSM 0x1001).
  *
- * Tries the public [android.bluetooth.BluetoothSocketSettings] API first (API 37+).
- * Falls back to the hidden `createInsecureL2capSocket` method via [HiddenApiBypass].
+ * Route priority (secure + Apple AAP SDP UUID first, matching GreenPods / LibrePods / podlink):
+ * 1. 7-arg hidden BluetoothSocket ctor (Android 16 QPR3 / Android 17):
+ *    `(BluetoothAdapter, BluetoothDevice, TYPE_L2CAP, auth=true, encrypt=true, psm, uuid)`
+ * 2. 6-arg hidden BluetoothSocket ctor:
+ *    `(TYPE_L2CAP, auth=true, encrypt=true, BluetoothDevice, psm, uuid)`
+ * 3. 6-arg device-first hidden BluetoothSocket ctor:
+ *    `(BluetoothDevice, TYPE_L2CAP, auth=true, encrypt=true, psm, uuid)`
+ * 4. 7-arg classic AOSP hidden BluetoothSocket ctor (fd = -1):
+ *    `(TYPE_L2CAP, fd=-1, auth=true, encrypt=true, BluetoothDevice, psm, uuid)`
+ * 5. 7-arg device-first hidden BluetoothSocket ctor (fd = -1):
+ *    `(BluetoothDevice, TYPE_L2CAP, fd=-1, auth=true, encrypt=true, psm, uuid)`
+ * 6. Hidden `BluetoothDevice.createL2capSocket(psm)` (secure)
+ * 7. Hidden `BluetoothDevice.createInsecureL2capSocket(psm)` (insecure fallback)
+ * 8. Public `BluetoothSocketSettings` API (only when PSM <= 255 or class is available)
  */
 @Singleton
 @SuppressLint("MissingPermission")
-class L2capSocketFactory @Inject constructor() {
+open class L2capSocketFactory private constructor(
+    private val bluetoothManager: BluetoothManager?,
+    @Suppress("UNUSED_PARAMETER") marker: Unit,
+) {
 
-    private val TAG = logTag("L2capSocketFactory")
-    private val TYPE_L2CAP = 3
+    @Inject
+    constructor(bluetoothManager: BluetoothManager) : this(bluetoothManager, Unit)
 
-    /**
-     * Creates an insecure BR/EDR L2CAP socket for the given [device] and [psm].
-     *
-     * The socket is created but not connected — call [BluetoothSocket.connect] separately.
-     *
-     * @throws IllegalArgumentException if [psm] is invalid
-     * @throws SecurityException if BLUETOOTH_CONNECT permission is missing
-     * @throws NoSuchMethodException if the hidden API is unavailable on this Android version
-     * @throws IOException if socket creation fails at the transport level
-     */
-    fun createSocket(device: BluetoothDevice, psm: Int): BluetoothSocket {
+    /** Fallback constructor for standalone debug PoC activities and unit tests. */
+    constructor() : this(null, Unit)
+
+    data class SocketRoute(
+        val name: String,
+        val secure: Boolean,
+        val create: () -> BluetoothSocket,
+    )
+
+    /** Per-address memory of the last route that reached AAP READY, promoted to first priority. */
+    private val preferredRoutesByAddress = ConcurrentHashMap<String, String>()
+
+    open fun rememberSuccessfulRoute(address: String?, routeName: String) {
+        val key = address?.takeIf { it.isNotBlank() }?.uppercase() ?: return
+        preferredRoutesByAddress[key] = routeName
+        log(TAG, VERBOSE) { "Remembered successful L2CAP route '$routeName' for $key" }
+    }
+
+    internal fun clearRememberedRoutes() {
+        preferredRoutesByAddress.clear()
+    }
+
+    open fun candidateRoutes(device: BluetoothDevice, psm: Int): List<SocketRoute> {
         require(psm > 0) { "Invalid PSM: $psm" }
+        val adapter = bluetoothManager?.adapter
+        val parcelUuid = runCatching { ParcelUuid(APPLE_AAP_UUID) }.getOrNull()
 
-        // Strategy 1: Public API via BluetoothSocketSettings (API 37+)
-        tryPublicApi(device, psm, secure = false)?.let { socket ->
-            log(TAG, VERBOSE) { "Socket created via public BluetoothSocketSettings API" }
-            return socket
+        val ordered = buildList {
+            // 1-5. Secure BluetoothSocket hidden constructors carrying Apple's AAP SDP UUID.
+            if (adapter != null) {
+                add(
+                    SocketRoute(ROUTE_CTOR7_ADAPTER_DEVICE, secure = true) {
+                        invokeHiddenConstructor(
+                            paramTypes = arrayOf(
+                                BluetoothAdapter::class.java,
+                                BluetoothDevice::class.java,
+                                Int::class.javaPrimitiveType!!,
+                                Boolean::class.javaPrimitiveType!!,
+                                Boolean::class.javaPrimitiveType!!,
+                                Int::class.javaPrimitiveType!!,
+                                ParcelUuid::class.java,
+                            ),
+                            args = arrayOf(adapter, device, TYPE_L2CAP, true, true, psm, parcelUuid),
+                            routeName = ROUTE_CTOR7_ADAPTER_DEVICE,
+                        )
+                    }
+                )
+            }
+            add(
+                SocketRoute(ROUTE_CTOR6_TYPE_FIRST, secure = true) {
+                    invokeHiddenConstructor(
+                        paramTypes = arrayOf(
+                            Int::class.javaPrimitiveType!!,
+                            Boolean::class.javaPrimitiveType!!,
+                            Boolean::class.javaPrimitiveType!!,
+                            BluetoothDevice::class.java,
+                            Int::class.javaPrimitiveType!!,
+                            ParcelUuid::class.java,
+                        ),
+                        args = arrayOf(TYPE_L2CAP, true, true, device, psm, parcelUuid),
+                        routeName = ROUTE_CTOR6_TYPE_FIRST,
+                    )
+                }
+            )
+            add(
+                SocketRoute(ROUTE_CTOR6_DEVICE_FIRST, secure = true) {
+                    invokeHiddenConstructor(
+                        paramTypes = arrayOf(
+                            BluetoothDevice::class.java,
+                            Int::class.javaPrimitiveType!!,
+                            Boolean::class.javaPrimitiveType!!,
+                            Boolean::class.javaPrimitiveType!!,
+                            Int::class.javaPrimitiveType!!,
+                            ParcelUuid::class.java,
+                        ),
+                        args = arrayOf(device, TYPE_L2CAP, true, true, psm, parcelUuid),
+                        routeName = ROUTE_CTOR6_DEVICE_FIRST,
+                    )
+                }
+            )
+            add(
+                SocketRoute(ROUTE_CTOR7_AOSP_FD, secure = true) {
+                    invokeHiddenConstructor(
+                        paramTypes = arrayOf(
+                            Int::class.javaPrimitiveType!!,
+                            Int::class.javaPrimitiveType!!,
+                            Boolean::class.javaPrimitiveType!!,
+                            Boolean::class.javaPrimitiveType!!,
+                            BluetoothDevice::class.java,
+                            Int::class.javaPrimitiveType!!,
+                            ParcelUuid::class.java,
+                        ),
+                        args = arrayOf(TYPE_L2CAP, UNBOUND_FD, true, true, device, psm, parcelUuid),
+                        routeName = ROUTE_CTOR7_AOSP_FD,
+                    )
+                }
+            )
+            add(
+                SocketRoute(ROUTE_CTOR7_DEVICE_FD, secure = true) {
+                    invokeHiddenConstructor(
+                        paramTypes = arrayOf(
+                            BluetoothDevice::class.java,
+                            Int::class.javaPrimitiveType!!,
+                            Int::class.javaPrimitiveType!!,
+                            Boolean::class.javaPrimitiveType!!,
+                            Boolean::class.javaPrimitiveType!!,
+                            Int::class.javaPrimitiveType!!,
+                            ParcelUuid::class.java,
+                        ),
+                        args = arrayOf(device, TYPE_L2CAP, UNBOUND_FD, true, true, psm, parcelUuid),
+                        routeName = ROUTE_CTOR7_DEVICE_FD,
+                    )
+                }
+            )
+
+            // 6. Hidden BluetoothDevice.createL2capSocket(psm) — secure BR/EDR L2CAP
+            add(
+                SocketRoute(ROUTE_CREATE_L2CAP_SECURE, secure = true) {
+                    createViaHiddenMethod(device, psm, secure = true)
+                }
+            )
+
+            // 7. Hidden BluetoothDevice.createInsecureL2capSocket(psm) — insecure fallback
+            add(
+                SocketRoute(ROUTE_CREATE_L2CAP_INSECURE, secure = false) {
+                    createViaHiddenMethod(device, psm, secure = false)
+                }
+            )
+
+            // 8. Public BluetoothSocketSettings API (only attempt when PSM <= 255 or supported by ROM)
+            if (psm <= 255 || hasPublicSocketSettingsApi()) {
+                add(
+                    SocketRoute(ROUTE_PUBLIC_SOCKET_SETTINGS, secure = true) {
+                        tryPublicApi(device, psm, secure = true)
+                            ?: throw NoSuchMethodException("BluetoothSocketSettings unavailable for psm=$psm")
+                    }
+                )
+            }
         }
 
-        // Strategy 2: Hidden API via reflection + bypass
-        log(TAG, VERBOSE) { "Public API unavailable, using hidden API bypass" }
-        return createViaHiddenApi(device, psm, secure = false)
+        val preferred = runCatching { device.address }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?.uppercase()
+            ?.let { preferredRoutesByAddress[it] }
+            ?: return ordered
+
+        val preferredIndex = ordered.indexOfFirst { it.name == preferred }
+        if (preferredIndex <= 0) return ordered
+        return buildList(ordered.size) {
+            add(ordered[preferredIndex])
+            ordered.forEachIndexed { idx, route ->
+                if (idx != preferredIndex) add(route)
+            }
+        }
     }
 
     /**
-     * Creates an authenticated/encrypted BR/EDR L2CAP socket as a fallback when an insecure L2CAP
-     * connection is rejected by the OEM Bluetooth stack or firmware for a bonded device.
+     * Collects all declared [BluetoothSocket] constructor parameter signatures on this ROM
+     * for diagnostic reporting when L2CAP socket creation fails.
      */
-    fun createSecureSocket(device: BluetoothDevice, psm: Int): BluetoothSocket? {
-        require(psm > 0) { "Invalid PSM: $psm" }
-        tryPublicApi(device, psm, secure = true)?.let { socket ->
-            log(TAG, VERBOSE) { "Secure socket created via public BluetoothSocketSettings API" }
-            return socket
-        }
+    open fun describeSocketConstructors(): List<String> {
+        HiddenApiBypass.ensureBluetoothExempted()
         return runCatching {
-            createViaHiddenApi(device, psm, secure = true)
+            BluetoothSocket::class.java.declaredConstructors.map { ctor ->
+                formatConstructorSignature(ctor)
+            }
         }.onFailure { e ->
-            log(TAG, VERBOSE) { "Secure L2CAP socket creation unavailable: ${e.message}" }
-        }.getOrNull()
+            log(TAG, WARN) { "Failed to inspect BluetoothSocket constructors: ${e.message}" }
+        }.getOrDefault(emptyList())
     }
 
-    private fun tryPublicApi(device: BluetoothDevice, psm: Int, secure: Boolean = false): BluetoothSocket? {
+    /**
+     * Legacy single-socket convenience entry point. Tries [candidateRoutes] in priority order
+     * and returns the first successfully constructed [BluetoothSocket].
+     */
+    open fun createSocket(device: BluetoothDevice, psm: Int): BluetoothSocket {
+        require(psm > 0) { "Invalid PSM: $psm" }
+        var lastError: Throwable? = null
+        for (route in candidateRoutes(device, psm)) {
+            try {
+                val sock = route.create()
+                log(TAG, VERBOSE) { "Socket created via route=${route.name}" }
+                return sock
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+                log(TAG, VERBOSE) { "Route ${route.name} failed during create: ${e::class.simpleName}: ${e.message}" }
+            }
+        }
+        val ctors = describeSocketConstructors()
+        log(TAG, WARN) { "All L2CAP socket creation routes failed for psm=$psm; declaredCtors=$ctors" }
+        when (lastError) {
+            is IOException -> throw lastError
+            is NoSuchMethodException -> throw lastError
+            else -> throw IOException("Failed to create L2CAP socket for psm=$psm", lastError)
+        }
+    }
+
+    /**
+     * Legacy helper returning the first secure socket route if available.
+     */
+    open fun createSecureSocket(device: BluetoothDevice, psm: Int): BluetoothSocket? {
+        require(psm > 0) { "Invalid PSM: $psm" }
+        for (route in candidateRoutes(device, psm).filter { it.secure }) {
+            try {
+                return route.create()
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Throwable) {
+                log(TAG, VERBOSE) { "Secure route ${route.name} unavailable: ${e.message}" }
+            }
+        }
+        return null
+    }
+
+    private fun invokeHiddenConstructor(
+        paramTypes: Array<Class<*>>,
+        args: Array<Any?>,
+        routeName: String,
+    ): BluetoothSocket {
+        HiddenApiBypass.ensureBluetoothExempted()
+        return try {
+            val ctor = BluetoothSocket::class.java.getDeclaredConstructor(*paramTypes)
+            ctor.isAccessible = true
+            ctor.newInstance(*args) as BluetoothSocket
+        } catch (e: InvocationTargetException) {
+            throw e.cause ?: IOException("$routeName failed", e)
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: NoSuchMethodException) {
+            throw e
+        } catch (e: ReflectiveOperationException) {
+            throw e
+        }
+    }
+
+    @SuppressLint("SoonBlockedPrivateApi")
+    private fun createViaHiddenMethod(device: BluetoothDevice, psm: Int, secure: Boolean): BluetoothSocket {
+        HiddenApiBypass.ensureBluetoothExempted()
+        val methodName = if (secure) "createL2capSocket" else "createInsecureL2capSocket"
+        return try {
+            val method = BluetoothDevice::class.java.getDeclaredMethod(
+                methodName,
+                Int::class.javaPrimitiveType,
+            )
+            method.isAccessible = true
+            method.invoke(device, psm) as BluetoothSocket
+        } catch (e: InvocationTargetException) {
+            throw e.cause ?: IOException("$methodName failed", e)
+        } catch (e: NoSuchMethodException) {
+            throw e
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: ReflectiveOperationException) {
+            throw e
+        }
+    }
+
+    private fun hasPublicSocketSettingsApi(): Boolean = runCatching {
+        Class.forName("android.bluetooth.BluetoothSocketSettings")
+        true
+    }.getOrDefault(false)
+
+    private fun tryPublicApi(device: BluetoothDevice, psm: Int, secure: Boolean = true): BluetoothSocket? {
         return try {
             val settingsClass = Class.forName("android.bluetooth.BluetoothSocketSettings")
             val builderClass = Class.forName("android.bluetooth.BluetoothSocketSettings\$Builder")
@@ -78,16 +324,12 @@ class L2capSocketFactory @Inject constructor() {
 
             val createMethod = BluetoothDevice::class.java.getMethod("createUsingSocketSettings", settingsClass)
             createMethod.invoke(device, settings) as BluetoothSocket
-        } catch (e: ClassNotFoundException) {
-            log(TAG, VERBOSE) { "BluetoothSocketSettings not available (pre-API 37)" }
+        } catch (_: ClassNotFoundException) {
             null
         } catch (e: Exception) {
-            val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause ?: e else e
+            val cause = if (e is InvocationTargetException) e.cause ?: e else e
             when (cause) {
-                is IllegalArgumentException -> {
-                    log(TAG, VERBOSE) { "BluetoothSocketSettings does not support TYPE_L2CAP: ${cause.message}" }
-                    null
-                }
+                is IllegalArgumentException -> throw cause
                 is SecurityException -> throw cause
                 else -> {
                     log(TAG, VERBOSE) { "BluetoothSocketSettings failed: ${cause::class.simpleName}: ${cause.message}" }
@@ -97,27 +339,23 @@ class L2capSocketFactory @Inject constructor() {
         }
     }
 
-    // The BR/EDR fallback explicitly installs VMRuntime exemptions before reflection. Its
-    // availability is still checked at runtime and remains part of physical-device validation.
-    @SuppressLint("SoonBlockedPrivateApi")
-    private fun createViaHiddenApi(device: BluetoothDevice, psm: Int, secure: Boolean = false): BluetoothSocket {
-        HiddenApiBypass.setExemptions("Landroid/bluetooth/")
+    companion object {
+        private val TAG = logTag("L2capSocketFactory")
+        const val TYPE_L2CAP = 3
+        private const val UNBOUND_FD = -1
+        const val APPLE_AAP_UUID_STRING = "74ec2172-0bad-4d01-8f77-997b2be0722a"
+        val APPLE_AAP_UUID: UUID = UUID.fromString(APPLE_AAP_UUID_STRING)
 
-        val methodName = if (secure) "createL2capSocket" else "createInsecureL2capSocket"
-        return try {
-            val method = BluetoothDevice::class.java.getDeclaredMethod(
-                methodName,
-                Int::class.javaPrimitiveType
-            )
-            method.invoke(device, psm) as BluetoothSocket
-        } catch (e: java.lang.reflect.InvocationTargetException) {
-            throw e.cause ?: IOException("$methodName failed", e)
-        } catch (e: NoSuchMethodException) {
-            throw e
-        } catch (e: SecurityException) {
-            throw e
-        } catch (e: ReflectiveOperationException) {
-            throw IOException("Failed to create L2CAP socket via hidden API", e)
-        }
+        const val ROUTE_CTOR7_ADAPTER_DEVICE = "ctor7_adapter_device_l2cap_uuid"
+        const val ROUTE_CTOR6_TYPE_FIRST = "ctor6_type_first_l2cap_uuid"
+        const val ROUTE_CTOR6_DEVICE_FIRST = "ctor6_device_first_l2cap_uuid"
+        const val ROUTE_CTOR7_AOSP_FD = "ctor7_aosp_fd_l2cap_uuid"
+        const val ROUTE_CTOR7_DEVICE_FD = "ctor7_device_fd_l2cap_uuid"
+        const val ROUTE_CREATE_L2CAP_SECURE = "createL2capSocket"
+        const val ROUTE_CREATE_L2CAP_INSECURE = "createInsecureL2capSocket"
+        const val ROUTE_PUBLIC_SOCKET_SETTINGS = "BluetoothSocketSettings"
+
+        internal fun formatConstructorSignature(ctor: Constructor<*>): String =
+            ctor.parameterTypes.joinToString(prefix = "(", postfix = ")") { it.simpleName }
     }
 }

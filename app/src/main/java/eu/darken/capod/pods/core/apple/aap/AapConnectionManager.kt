@@ -35,7 +35,8 @@ import javax.inject.Singleton
 /**
  * Singleton managing all AAP L2CAP connections.
  * Keyed by [BluetoothAddress] (stable across scan gaps and app restarts for bonded devices).
- * Connections are owned internally — consumers interact via [sendCommand] and observe via [allStates].
+ * Connections are owned internally — consumers interact via [sendCommand] and observe via [allStates]
+ * and [diagnostics].
  */
 @Singleton
 class AapConnectionManager @Inject constructor(
@@ -55,6 +56,12 @@ class AapConnectionManager @Inject constructor(
     private val _allStates = MutableStateFlow<Map<BluetoothAddress, AapPodState>>(emptyMap())
     val allStates: StateFlow<Map<BluetoothAddress, AapPodState>> = _allStates.asStateFlow()
 
+    private val _diagnostics = MutableStateFlow<Map<BluetoothAddress, AapDiagnosticSnapshot>>(emptyMap())
+    val diagnostics: StateFlow<Map<BluetoothAddress, AapDiagnosticSnapshot>> = _diagnostics.asStateFlow()
+
+    private val _retryRequests = MutableSharedFlow<BluetoothAddress>(extraBufferCapacity = 8)
+    val retryRequests: SharedFlow<BluetoothAddress> = _retryRequests.asSharedFlow()
+
     private val _disconnectEvents = MutableSharedFlow<AapDisconnectEvent>(extraBufferCapacity = 16)
     val disconnectEvents: SharedFlow<AapDisconnectEvent> = _disconnectEvents.asSharedFlow()
 
@@ -72,42 +79,86 @@ class AapConnectionManager @Inject constructor(
     private val _heartRate = MutableSharedFlow<Pair<BluetoothAddress, eu.darken.capod.reaction.core.heartrate.HeartRateReport>>(extraBufferCapacity = 32)
     val heartRate: SharedFlow<Pair<BluetoothAddress, eu.darken.capod.reaction.core.heartrate.HeartRateReport>> = _heartRate.asSharedFlow()
 
-    /**
-     * Emits when a connected device fires a Sleep Detection update (AAP opcode 0x57).
-     * Address-only — the opaque payload stays logged at engine level per the "never suppress
-     * protocol logging" convention; downstream consumers (SleepReaction) only need the origin
-     * address to decide whether to act.
-     */
     private val _sleepEvents = MutableSharedFlow<BluetoothAddress>(extraBufferCapacity = 16)
     val sleepEvents: SharedFlow<BluetoothAddress> = _sleepEvents.asSharedFlow()
 
-    /**
-     * Emits when a connected device reports a Conversational Awareness transition (START / RESUME /
-     * HOLD / STOP, AAP command 0x4B). Paired with the origin address so the conversation reaction
-     * can gate on the primary device. Every well-formed frame is classified and emitted (unknown
-     * status bytes map to HOLD); only structurally malformed frames are dropped (see [AapSessionEngine]).
-     */
     private val _conversationalAwarenessEvents =
         MutableSharedFlow<Pair<BluetoothAddress, ConversationAwarenessEvent>>(extraBufferCapacity = 16)
     val conversationalAwarenessEvents: SharedFlow<Pair<BluetoothAddress, ConversationAwarenessEvent>> =
         _conversationalAwarenessEvents.asSharedFlow()
 
-    /** Emits when a SetAncMode(OFF) command was rejected by the device (inferred by the engine). */
     private val _offRejectedEvents = MutableSharedFlow<BluetoothAddress>(extraBufferCapacity = 16)
     val offRejectedEvents: SharedFlow<BluetoothAddress> = _offRejectedEvents.asSharedFlow()
 
-    /**
-     * Emits when any setting command failed verification on the device side. Unlike
-     * [offRejectedEvents] this covers every rejected write (including the ANC-OFF case); UI
-     * consumers filter by the command type they care about — e.g. the charge-cap toggle shows
-     * a snackbar only for [AapCommand.SetDynamicEndOfCharge].
-     */
     private val _settingRejectedEvents =
         MutableSharedFlow<Pair<BluetoothAddress, AapCommand>>(extraBufferCapacity = 16)
     val settingRejectedEvents: SharedFlow<Pair<BluetoothAddress, AapCommand>> =
         _settingRejectedEvents.asSharedFlow()
 
     fun deviceState(address: BluetoothAddress) = _allStates.map { it[address] }
+
+    /** Inspect available BluetoothSocket constructor signatures on this ROM for Troubleshooter. */
+    fun inspectSocketConstructors(): List<String> =
+        runCatching { socketFactory.describeSocketConstructors() }.getOrDefault(emptyList())
+
+    /** User-initiated retry: clears circuit breaker for [address] and notifies AapAutoConnect. */
+    fun retryConnect(address: BluetoothAddress) {
+        log(TAG) { "Manual AAP retry requested for $address" }
+        _diagnostics.update { map ->
+            val prev = map[address]
+            if (prev != null) {
+                map + (address to prev.copy(
+                    failureReason = AapFailureReason.NONE,
+                    consecutiveFailures = 0,
+                    circuitBroken = false,
+                    updatedAt = timeSource.now(),
+                ))
+            } else {
+                map
+            }
+        }
+        _retryRequests.tryEmit(address)
+    }
+
+    internal fun updateCircuitBreakerState(
+        address: BluetoothAddress,
+        consecutiveFailures: Int,
+        circuitBroken: Boolean,
+    ) {
+        _diagnostics.update { map ->
+            val prev = map[address] ?: AapDiagnosticSnapshot(address = address)
+            map + (address to prev.copy(
+                consecutiveFailures = consecutiveFailures,
+                circuitBroken = circuitBroken,
+                updatedAt = timeSource.now(),
+            ))
+        }
+    }
+
+    internal fun clearDiagnostics(address: BluetoothAddress) {
+        _diagnostics.update { it - address }
+    }
+
+    private fun recordConnectionDiagnostics(
+        address: BluetoothAddress,
+        transport: AapConnection.TransportDiagnostics,
+        failed: Boolean,
+    ) {
+        _diagnostics.update { map ->
+            val prev = map[address]
+            val failures = if (failed) (prev?.consecutiveFailures ?: 0) + 1 else 0
+            map + (address to AapDiagnosticSnapshot(
+                address = address,
+                failureReason = if (failed) transport.failureReason else AapFailureReason.NONE,
+                lastRouteName = transport.lastRouteName ?: prev?.lastRouteName,
+                routeAttempts = transport.routeAttempts.ifEmpty { prev?.routeAttempts ?: emptyList() },
+                socketConstructors = transport.socketConstructors.ifEmpty { prev?.socketConstructors ?: emptyList() },
+                consecutiveFailures = failures,
+                circuitBroken = if (failed) prev?.circuitBroken == true else false,
+                updatedAt = timeSource.now(),
+            ))
+        }
+    }
 
     suspend fun connect(
         address: BluetoothAddress,
@@ -119,7 +170,6 @@ class AapConnectionManager @Inject constructor(
             return
         }
 
-        // Clear stale intentional-disconnect flag from previous connection lifecycle
         intentionalDisconnects.remove(address)
 
         val profile = AapDeviceProfile.forModel(model)
@@ -130,54 +180,56 @@ class AapConnectionManager @Inject constructor(
             connection.connect(scope)
         } catch (e: Exception) {
             connections.remove(address)
+            recordConnectionDiagnostics(address, connection.diagnostics, failed = true)
             throw e
         }
 
-        // Collect connection state and propagate live updates to allStates.
-        // The coroutine cancels itself after handling DISCONNECTED,
-        // which also cancels the child key-forwarding coroutine.
+        // Capture route attempts even while handshaking
+        if (connection.diagnostics.routeAttempts.isNotEmpty()) {
+            _diagnostics.update { map ->
+                val prev = map[address]
+                map + (address to AapDiagnosticSnapshot(
+                    address = address,
+                    failureReason = connection.diagnostics.failureReason,
+                    lastRouteName = connection.diagnostics.lastRouteName,
+                    routeAttempts = connection.diagnostics.routeAttempts,
+                    socketConstructors = connection.diagnostics.socketConstructors.ifEmpty { prev?.socketConstructors ?: emptyList() },
+                    consecutiveFailures = prev?.consecutiveFailures ?: 0,
+                    circuitBroken = prev?.circuitBroken == true,
+                    updatedAt = timeSource.now(),
+                ))
+            }
+        }
+
         connectionJobs[address] = scope.launch {
             launch { connection.headMotion.collect { _headMotion.tryEmit(address to it) } }
             launch { connection.headSamples.collect { _headSamples.tryEmit(address to it) } }
             launch { connection.heartRate.collect { _heartRate.tryEmit(address to it) } }
-            // Forward private keys from this connection (child coroutine)
             launch {
                 connection.keysReceived.collect { keys ->
                     _keysReceived.tryEmit(address to keys)
                 }
             }
-
-            // Forward stem press events from this connection (child coroutine)
             launch {
                 connection.stemPressEvents.collect { event ->
                     _stemPressEvents.tryEmit(address to event)
                 }
             }
-
-            // Forward sleep events from this connection (child coroutine). Address-only —
-            // the opaque payload stays logged at the engine layer.
             launch {
                 connection.sleepEvents.collect {
                     _sleepEvents.tryEmit(address)
                 }
             }
-
-            // Forward conversational-awareness speaking transitions from this connection (child coroutine).
             launch {
                 connection.conversationalAwarenessEvents.collect { event ->
                     _conversationalAwarenessEvents.tryEmit(address to event)
                 }
             }
-
-            // Forward OFF-rejection events from this connection (child coroutine)
             launch {
                 connection.offRejected.collect {
                     _offRejectedEvents.tryEmit(address)
                 }
             }
-
-            // Forward generic setting-rejection events from this connection (child coroutine).
-            // Covers every rejected write — consumers filter by the command they care about.
             launch {
                 connection.settingRejected.collect { command ->
                     _settingRejectedEvents.tryEmit(address to command)
@@ -188,7 +240,6 @@ class AapConnectionManager @Inject constructor(
                 if (podState.connectionState == AapPodState.ConnectionState.DISCONNECTED) {
                     log(TAG) { "Connection to $address disconnected" }
                     val wasIntentional = mutex.withLock {
-                        // An old collector must never retire a replacement for the same address.
                         if (connections[address] !== connection) return@withLock null
                         connections.remove(address)
                         connectionJobs.remove(address)
@@ -200,12 +251,24 @@ class AapConnectionManager @Inject constructor(
                     }
 
                     if (wasIntentional == false) {
-                        _disconnectEvents.tryEmit(AapDisconnectEvent(address, connection.wasEverReady))
+                        val transportDiag = connection.diagnostics
+                        if (!connection.wasEverReady) {
+                            recordConnectionDiagnostics(address, transportDiag, failed = true)
+                        }
+                        _disconnectEvents.tryEmit(
+                            AapDisconnectEvent(
+                                address = address,
+                                wasEverReady = connection.wasEverReady,
+                                failureReason = transportDiag.failureReason,
+                            )
+                        )
                     }
 
-                    // End this collector coroutine (also cancels child key-forwarding coroutine)
                     cancel()
                 } else {
+                    if (podState.connectionState == AapPodState.ConnectionState.READY) {
+                        recordConnectionDiagnostics(address, connection.diagnostics, failed = false)
+                    }
                     mutex.withLock {
                         if (connections[address] === connection) {
                             _allStates.update { it + (address to podState) }
@@ -234,12 +297,8 @@ class AapConnectionManager @Inject constructor(
     }
 }
 
-/**
- * Emitted on an unintentional AAP disconnect. [wasEverReady] tells the reconnect layer whether this
- * session ever completed the handshake (reached READY) — a never-ready disconnect is a failed
- * handshake/short session and feeds the escalating reconnect backoff; a was-ready drop reconnects promptly.
- */
 data class AapDisconnectEvent(
     val address: BluetoothAddress,
     val wasEverReady: Boolean,
+    val failureReason: AapFailureReason = AapFailureReason.NONE,
 )

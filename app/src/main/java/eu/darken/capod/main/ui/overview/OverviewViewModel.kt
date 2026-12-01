@@ -140,10 +140,18 @@ class OverviewViewModel @Inject constructor(
         val connectedAddresses = connectedDevices.mapTo(mutableSetOf()) { it.address }
         val anyProfileConnected = profiles.any { it.address != null && it.address in connectedAddresses }
         val anyLivePod = devices.any { it.isLive }
+        val allConnectedPhoneUnsupported = connectedAddresses.isNotEmpty() && devices
+            .filter { it.profileId != null && it.address in connectedAddresses }
+            .let { connected ->
+                connected.isNotEmpty() && connected.all {
+                    it.isAapCircuitBroken && it.aapFailureReason.isPhoneStackUnsupported
+                }
+            }
         when {
             missingScanPermissions.isNotEmpty() -> ConnectivityHint.NONE
             !anyProfileConnected -> ConnectivityHint.NONE
             anyLivePod -> ConnectivityHint.NONE
+            allConnectedPhoneUnsupported -> ConnectivityHint.NONE
             else -> ConnectivityHint.RECOVERING
         }
     }
@@ -451,6 +459,43 @@ class OverviewViewModel @Inject constructor(
         navTo(Nav.Main.DeviceProfileCreation(profileId = profileId))
     }
 
+    fun goToAddProfile() {
+        log(TAG, INFO) { "goToAddProfile()" }
+        navTo(Nav.Main.DeviceProfileCreation(profileId = null))
+    }
+
+    fun goToHeartRate(profileId: ProfileId) {
+        log(TAG, INFO) { "goToHeartRate(profileId=$profileId)" }
+        navTo(Nav.Main.HeartRate(profileId = profileId))
+    }
+
+    fun goToHeadPreview(profileId: ProfileId) {
+        log(TAG, INFO) { "goToHeadPreview(profileId=$profileId)" }
+        navTo(Nav.Main.HeadPreview(profileId = profileId))
+    }
+
+    fun goToSupport() {
+        log(TAG, INFO) { "goToSupport()" }
+        navTo(Nav.Settings.Support)
+    }
+
+    fun goToAcknowledgements() {
+        log(TAG, INFO) { "goToAcknowledgements()" }
+        navTo(Nav.Settings.Acknowledgements)
+    }
+
+    fun setConversationalAwareness(device: PodDevice, enabled: Boolean) {
+        val address = device.address ?: return
+        launch {
+            try {
+                aapManager.sendCommand(address, AapCommand.SetConversationalAwareness(enabled))
+                log(TAG, INFO) { "Conversational awareness set to $enabled for $address" }
+            } catch (e: Exception) {
+                log(TAG, WARN) { "Failed to set conversational awareness: ${e.message}" }
+            }
+        }
+    }
+
     fun onUpgrade() {
         log(TAG, INFO) { "onUpgrade()" }
         navTo(Nav.Main.Upgrade())
@@ -500,6 +545,12 @@ class OverviewViewModel @Inject constructor(
                 log(TAG, WARN) { "Failed to set ANC mode: ${e.message}" }
             }
         }
+    }
+
+    fun retryAapConnection(device: PodDevice) {
+        val address = device.address ?: return
+        log(TAG, INFO) { "retryAapConnection(address=$address)" }
+        aapManager.retryConnect(address)
     }
 
     fun setAdaptiveNoise(device: PodDevice, level: Int) {

@@ -57,8 +57,23 @@ class DefaultAapDeviceProfileTest : BaseAapSessionTest() {
     @Nested
     inner class InitExtTests {
         @Test
-        fun `has correct command byte`() {
-            profile.encodeInitExt()[4] shouldBe 0x4d.toByte()
+        fun `has correct command byte for H2 ANC models`() {
+            profile.encodeInitExt()!![4] shouldBe 0x4d.toByte()
+            DefaultAapDeviceProfile(PodModel.AIRPODS_PRO3).encodeInitExt()!![4] shouldBe 0x4d.toByte()
+            DefaultAapDeviceProfile(PodModel.AIRPODS_GEN4_ANC).encodeInitExt()!![4] shouldBe 0x4d.toByte()
+            DefaultAapDeviceProfile(PodModel.AIRPODS_GEN5).encodeInitExt()!![4] shouldBe 0x4d.toByte()
+            DefaultAapDeviceProfile(PodModel.AIRPODS_GEN5_WIRELESS).encodeInitExt()!![4] shouldBe 0x4d.toByte()
+            DefaultAapDeviceProfile(PodModel.AIRPODS_MAX2).encodeInitExt()!![4] shouldBe 0x4d.toByte()
+        }
+
+        @Test
+        fun `returns null for W1, H1, non-ANC Gen 4, and Max 1 models`() {
+            DefaultAapDeviceProfile(PodModel.AIRPODS_GEN1).encodeInitExt().shouldBeNull()
+            DefaultAapDeviceProfile(PodModel.AIRPODS_GEN2).encodeInitExt().shouldBeNull()
+            DefaultAapDeviceProfile(PodModel.AIRPODS_GEN3).encodeInitExt().shouldBeNull()
+            DefaultAapDeviceProfile(PodModel.AIRPODS_GEN4).encodeInitExt().shouldBeNull()
+            DefaultAapDeviceProfile(PodModel.AIRPODS_PRO).encodeInitExt().shouldBeNull()
+            DefaultAapDeviceProfile(PodModel.AIRPODS_MAX).encodeInitExt().shouldBeNull()
         }
     }
 
@@ -309,17 +324,30 @@ class DefaultAapDeviceProfileTest : BaseAapSessionTest() {
 
     @Nested
     inner class AdaptiveAudioNoiseTests {
-        // UI level is inverted on the wire: UI 0 = max NC → wire 100, UI 100 = min NC → wire 0.
-        @Test fun `encode level 50`() { profile.encodeCommand(AapCommand.SetAdaptiveAudioNoise(50))[7] shouldBe 50.toByte() }
-        @Test fun `encode clamps to 0`() { profile.encodeCommand(AapCommand.SetAdaptiveAudioNoise(-5))[7] shouldBe 0x64.toByte() }
-        @Test fun `encode clamps to 100`() { profile.encodeCommand(AapCommand.SetAdaptiveAudioNoise(150))[7] shouldBe 0x00.toByte() }
-        @Test fun `decode level`() { decodeSetting<AapSetting.AdaptiveAudioNoise>(settingsMessage(0x2E, 64)).level shouldBe 36 }
+        // Direct wire mapping: level 100 (wire 0x64) = Less Noise / max ANC,
+        // level 50 = Default, level 0 (wire 0x00) = More Noise / max transparency.
+        @Test fun `encode level 0 sends wire 0x00`() { profile.encodeCommand(AapCommand.SetAdaptiveAudioNoise(0))[7] shouldBe 0x00.toByte() }
+        @Test fun `encode level 50 sends wire 50`() { profile.encodeCommand(AapCommand.SetAdaptiveAudioNoise(50))[7] shouldBe 50.toByte() }
+        @Test fun `encode level 100 sends wire 0x64`() { profile.encodeCommand(AapCommand.SetAdaptiveAudioNoise(100))[7] shouldBe 0x64.toByte() }
+        @Test fun `encode clamps negative to 0x00`() { profile.encodeCommand(AapCommand.SetAdaptiveAudioNoise(-5))[7] shouldBe 0x00.toByte() }
+        @Test fun `encode clamps above 100 to 0x64`() { profile.encodeCommand(AapCommand.SetAdaptiveAudioNoise(150))[7] shouldBe 0x64.toByte() }
+        @Test fun `decode level preserves wire value`() { decodeSetting<AapSetting.AdaptiveAudioNoise>(settingsMessage(0x2E, 64)).level shouldBe 64 }
         @Test fun `encode decode round-trip`() {
-            for (ui in listOf(0, 25, 50, 75, 100)) {
-                val encoded = profile.encodeCommand(AapCommand.SetAdaptiveAudioNoise(ui))
-                decodeSetting<AapSetting.AdaptiveAudioNoise>(AapMessage.parse(encoded)!!).level shouldBe ui
+            for (level in listOf(0, 25, 50, 75, 100)) {
+                val encoded = profile.encodeCommand(AapCommand.SetAdaptiveAudioNoise(level))
+                decodeSetting<AapSetting.AdaptiveAudioNoise>(AapMessage.parse(encoded)!!).level shouldBe level
             }
         }
+    }
+
+    @Test
+    fun `encodeEqUnlock returns packet for H2 and UNKNOWN models and null for legacy models`() {
+        DefaultAapDeviceProfile(PodModel.AIRPODS_PRO3).encodeEqUnlock()?.size shouldBe 14
+        DefaultAapDeviceProfile(PodModel.AIRPODS_GEN5).encodeEqUnlock()?.size shouldBe 14
+        DefaultAapDeviceProfile(PodModel.UNKNOWN).encodeEqUnlock()?.size shouldBe 14
+
+        DefaultAapDeviceProfile(PodModel.AIRPODS_PRO).encodeEqUnlock().shouldBeNull()
+        DefaultAapDeviceProfile(PodModel.AIRPODS_GEN2).encodeEqUnlock().shouldBeNull()
     }
 
     // ── EndCall / MuteMic ────────────────────────────────────

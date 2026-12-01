@@ -101,8 +101,9 @@ sealed class AapSetting {
         val enabled: Boolean,
     ) : AapSetting()
 
-    // UI-space 0..100 (100 = max noise reduction). Wire value is inverted — conversion lives in
-    // the device profile. Pro 3 silently accepts writes (no echo) but the value persists.
+    // Direct ANC strength 0..100 matching AAP 0x2E wire semantics:
+    // 100 = Less Noise (max noise reduction), 50 = Default, 0 = More Noise (transparency-like).
+    // Pro 3 silently accepts writes (no echo) but the value persists.
     data class AdaptiveAudioNoise(
         val level: Int,
     ) : AapSetting()

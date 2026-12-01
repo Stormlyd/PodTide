@@ -10,7 +10,7 @@ import eu.darken.capod.common.debug.logging.logTag
 import eu.darken.capod.common.flow.setupCommonEventHandlers
 import eu.darken.capod.monitor.core.DeviceMonitor
 import eu.darken.capod.monitor.core.PodDevice
-import eu.darken.capod.monitor.core.primaryDevice
+import eu.darken.capod.monitor.core.devicesWithProfiles
 import eu.darken.capod.pods.core.apple.ble.devices.ApplePods
 import eu.darken.capod.pods.core.apple.ble.devices.DualApplePods
 import eu.darken.capod.pods.core.apple.ble.devices.airpods.HasStateDetectionAirPods
@@ -42,50 +42,66 @@ class AutoConnect @Inject constructor(
         coroutineScope {
             // Keep collecting while profile acquisition suspends. Guards read current
             // settings, BLE identity/state and selected target, rather than queued frames.
-            val latestDevice = deviceMonitor.primaryDevice().stateIn(this, SharingStarted.Eagerly, null)
+            val latestDevices = deviceMonitor.devicesWithProfiles().stateIn(this, SharingStarted.Eagerly, emptyList())
             val latestAudio = bluetoothManager.audioConnectedAddresses.stateIn(this, SharingStarted.Eagerly, null)
             val latestHeadset = bluetoothManager.headsetConnectedAddresses.stateIn(this, SharingStarted.Eagerly, null)
-            combine(latestDevice, latestAudio, latestHeadset, reconnectTicker()) { _, _, _, _ -> Unit }
+            combine(latestDevices, latestAudio, latestHeadset, reconnectTicker()) { _, _, _, _ -> Unit }
                 .conflate()
                 .collect {
-                    val device = latestDevice.value ?: return@collect
-                    // address prefers BLE metadata; profileAddress reflects the latest selected
-                    // paired device, including changes to a stale BLE profile's address.
-                    val address = device.profileAddress ?: return@collect
-                    val profileId = device.profileId ?: return@collect
-                    if (latestAudio.value?.contains(address) == true) {
-                        attempts.reset(address)
+                    val candidates = latestDevices.value
+                    if (candidates.isEmpty()) return@collect
+
+                    val connectedAudio = latestAudio.value
+                    val connectedHeadset = latestHeadset.value
+                    val seenAddresses = mutableSetOf<String>()
+
+                    // Prioritize devices with the freshest live BLE broadcast first so a newly
+                    // opened pod is never delayed behind a stale/unreachable secondary profile.
+                    val prioritized = candidates.sortedBy { candidate ->
+                        (candidate.ble as? ApplePods)?.scanResult?.observationAgeMillis(timeSource) ?: Long.MAX_VALUE
                     }
-                    if (latestHeadset.value?.contains(address) == true) {
-                        headsetAttempts.reset(address)
+
+                    for (device in prioritized) {
+                        // address prefers BLE metadata; profileAddress reflects the latest selected
+                        // paired device, including changes to a stale BLE profile's address.
+                        val address = device.profileAddress ?: continue
+                        val profileId = device.profileId ?: continue
+                        if (!seenAddresses.add(address)) continue
+
+                        if (connectedAudio?.contains(address) == true) {
+                            attempts.reset(address)
+                        }
+                        if (connectedHeadset?.contains(address) == true) {
+                            headsetAttempts.reset(address)
+                        }
+                        val canConnect = {
+                            val current = latestDevices.value.firstOrNull {
+                                it.profileId == profileId && it.profileAddress == address
+                            }
+                            current != null && isEligible(current, address)
+                        }
+                        val canRequestAudio = { canConnect() && latestAudio.value?.contains(address) == false }
+                        val canRequestHeadset = {
+                            canConnect() && latestHeadset.value?.contains(address) == false &&
+                                nudgeCapabilityStore.availability.value != NudgeAvailability.BROKEN
+                        }
+                        if (!canRequestAudio() && !canRequestHeadset()) continue
+                        val paired = try {
+                            bluetoothManager.bondedDevices().first().firstOrNull { it.address == address }
+                        } catch (e: SecurityException) {
+                            log(TAG) { "Bonded devices unavailable while Bluetooth permission is pending: $e" }
+                            null
+                        } ?: continue
+                        val accepted = if (canRequestAudio() && attempts.tryAcquire(address, timeSource.elapsedRealtime())) {
+                            bluetoothManager.requestAudioConnection(paired, canRequestAudio)
+                        } else null
+                        val headset = if (canRequestHeadset() && headsetAttempts.tryAcquire(address, timeSource.elapsedRealtime())) {
+                            bluetoothManager.nudgeConnection(paired, canRequestHeadset).also { nudgeCapabilityStore.record(it) }
+                        } else null
+                        // Request acceptance does not establish music-profile success.
+                        log(TAG) { "AutoConnect($address): audio=$accepted, headset=$headset; awaiting observed A2DP state" }
+                        emit(Unit)
                     }
-                    val canConnect = {
-                        val current = latestDevice.value
-                        current != null && current.profileId == profileId &&
-                            current.profileAddress == address &&
-                            isEligible(current, address)
-                    }
-                    val canRequestAudio = { canConnect() && latestAudio.value?.contains(address) == false }
-                    val canRequestHeadset = {
-                        canConnect() && latestHeadset.value?.contains(address) == false &&
-                            nudgeCapabilityStore.availability.value != NudgeAvailability.BROKEN
-                    }
-                    if (!canRequestAudio() && !canRequestHeadset()) return@collect
-                    val paired = try {
-                        bluetoothManager.bondedDevices().first().firstOrNull { it.address == address }
-                    } catch (e: SecurityException) {
-                        log(TAG) { "Bonded devices unavailable while Bluetooth permission is pending: $e" }
-                        null
-                    } ?: return@collect
-                    val accepted = if (canRequestAudio() && attempts.tryAcquire(address, timeSource.elapsedRealtime())) {
-                        bluetoothManager.requestAudioConnection(paired, canRequestAudio)
-                    } else null
-                    val headset = if (canRequestHeadset() && headsetAttempts.tryAcquire(address, timeSource.elapsedRealtime())) {
-                        bluetoothManager.nudgeConnection(paired, canRequestHeadset).also { nudgeCapabilityStore.record(it) }
-                    } else null
-                    // Request acceptance does not establish music-profile success.
-                    log(TAG) { "Audio request accepted=$accepted, headset=$headset; awaiting observed A2DP state" }
-                    emit(Unit)
                 }
         }
     }.setupCommonEventHandlers(TAG) { "monitor" }

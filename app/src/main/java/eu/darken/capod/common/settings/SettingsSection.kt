@@ -20,16 +20,19 @@ fun SettingsSection(
     title: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(16.dp),
-        modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-    ) {
-        Column {
-            if (title != null) {
-                SettingsCategoryHeader(text = title)
-            }
-            content()
+    Column(modifier = modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+        if (title != null) {
+            SettingsCategoryHeader(
+                text = title,
+                modifier = Modifier.padding(bottom = 2.dp),
+            )
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(20.dp),
+            tonalElevation = 0.dp,
+        ) {
+            Column(content = content)
         }
     }
 }

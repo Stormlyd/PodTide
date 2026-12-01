@@ -8,19 +8,26 @@ import eu.darken.capod.common.bluetooth.l2cap.L2capSocketFactory
 import eu.darken.capod.common.debug.logging.Logging
 import eu.darken.capod.common.debug.logging.log
 import eu.darken.capod.common.debug.logging.logTag
+import eu.darken.capod.pods.core.apple.aap.AapFailureClassifier
+import eu.darken.capod.pods.core.apple.aap.AapFailureReason
 import eu.darken.capod.pods.core.apple.aap.AapPodState
+import eu.darken.capod.pods.core.apple.aap.AapRouteAttempt
 import eu.darken.capod.pods.core.apple.aap.protocol.AapCommand
 import eu.darken.capod.pods.core.apple.aap.protocol.AapDeviceProfile
-import eu.darken.capod.pods.core.apple.aap.protocol.AapFramer
+import eu.darken.capod.pods.core.apple.aap.protocol.AapFrameReassembler
+import eu.darken.capod.pods.core.apple.aap.protocol.AapMessageType
 import eu.darken.capod.pods.core.apple.aap.protocol.AapPacket
 import eu.darken.capod.pods.core.apple.aap.protocol.AapSleepEvent
 import eu.darken.capod.pods.core.apple.aap.protocol.ConversationAwarenessEvent
 import eu.darken.capod.pods.core.apple.aap.protocol.KeyExchangeResult
 import eu.darken.capod.pods.core.apple.aap.protocol.StemPressEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -32,14 +39,25 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
  * Manages a single AAP L2CAP connection to a device.
- * Thin socket wrapper — all session logic lives in [AapSessionEngine].
- * Internal — not exposed outside [eu.darken.capod.pods.core.apple.aap.AapConnectionManager].
+ *
+ * Key transport behaviors:
+ * - Iterates [L2capSocketFactory.candidateRoutes] (secure hidden constructors with Apple SDP UUID first),
+ *   switching to the next route both on `connect()` failure AND when a socket connects but returns
+ *   immediate EOF (`read() == -1`) within [firstReadProbeMs] before any packet arrives.
+ * - Starts `readLoop` BEFORE sending `Handshake (0x0000)`.
+ * - Sends post-handshake frames in throttled order after `ConnectResponse` (or [connectResponseWaitMs]):
+ *   `0x4D InitExt (H2+ only) -> 0x0F NotificationEnable -> 0x29 EqUnlock -> 0x30 PrivateKeyRequest (+ 0x22 CaseInfo)`.
+ * - If no device data arrives within [resubscribeDelayMs], retries `0x4D + 0x0F + 0x29` once on the
+ *   same open socket without tearing down L2CAP.
+ * - Ensures `0x29` EqUnlock has been sent before any `SetCustomEq (0x63)` write via [ensureEqUnlockSent].
+ * - Uses an 8192B read buffer + [AapFrameReassembler] for split 0x17 RTBuddy frames.
  */
 @SuppressLint("MissingPermission")
 internal class AapConnection(
@@ -49,7 +67,25 @@ internal class AapConnection(
     timeSource: TimeSource,
     private val connectTimeout: Duration = DEFAULT_CONNECT_TIMEOUT,
     private val handshakeTimeout: Duration = DEFAULT_HANDSHAKE_TIMEOUT,
+    private val firstReadProbeMs: Long = DEFAULT_FIRST_READ_PROBE_MS,
+    private val connectResponseWaitMs: Long = DEFAULT_CONNECT_RESPONSE_WAIT_MS,
+    private val handshakeStepDelayMs: Long = DEFAULT_HANDSHAKE_STEP_DELAY_MS,
+    private val resubscribeDelayMs: Long = DEFAULT_RESUBSCRIBE_DELAY_MS,
+    private val postReadyEqUnlockDelayMs: Long = DEFAULT_POST_READY_EQ_UNLOCK_DELAY_MS,
 ) {
+
+    data class TransportDiagnostics(
+        val failureReason: AapFailureReason = AapFailureReason.NONE,
+        val lastRouteName: String? = null,
+        val routeAttempts: List<AapRouteAttempt> = emptyList(),
+        val socketConstructors: List<String> = emptyList(),
+    )
+
+    private enum class FirstReadOutcome {
+        DATA_RECEIVED,
+        IMMEDIATE_EOF,
+        PEER_REJECTED,
+    }
 
     private val engine = AapSessionEngine(profile, timeSource)
 
@@ -67,108 +103,335 @@ internal class AapConnection(
     val offRejected: SharedFlow<Unit> get() = engine.offRejected
     val settingRejected: SharedFlow<AapCommand> get() = engine.settingRejected
 
+    @Volatile
+    var diagnostics: TransportDiagnostics = TransportDiagnostics()
+        private set
+
+    @Volatile
     private var socket: BluetoothSocket? = null
     private var readerJob: Job? = null
+    private var handshakeJob: Job? = null
+    private var watchdogJob: Job? = null
     private val disconnected = AtomicBoolean(false)
+    private val eqUnlockSent = AtomicBoolean(false)
+    private val peerRejected = AtomicBoolean(false)
+    private val handshakeTimedOut = AtomicBoolean(false)
     private val writeMutex = Mutex()
-    private val framer = AapFramer()
+    private val reassembler = AapFrameReassembler()
 
     /**
-     * Opens the L2CAP socket, sends the handshake, and launches the read loop.
-     * Returns after the handshake is sent — the read loop runs in [scope] independently.
+     * Opens the L2CAP socket using candidate routes, starts the read loop before sending handshake,
+     * and launches the staged post-handshake sequence in [scope].
      */
     suspend fun connect(scope: CoroutineScope) = withContext(Dispatchers.IO) {
         if (state.value.connectionState != AapPodState.ConnectionState.DISCONNECTED) {
             throw IllegalStateException("connect() called in state ${state.value.connectionState}")
         }
 
+        disconnected.set(false)
+        eqUnlockSent.set(false)
+        peerRejected.set(false)
+        handshakeTimedOut.set(false)
         engine.start(scope)
 
+        val attempts = CopyOnWriteArrayList<AapRouteAttempt>()
+        val factoryRoutes = runCatching { socketFactory.candidateRoutes(device, PSM) }.getOrNull().orEmpty()
+        val routes = if (factoryRoutes.isNotEmpty()) {
+            factoryRoutes
+        } else {
+            listOf(
+                L2capSocketFactory.SocketRoute("legacy_createSocket", secure = false) {
+                    socketFactory.createSocket(device, PSM)
+                }
+            )
+        }
+
+        var lastError: Throwable? = null
+        var activeSock: BluetoothSocket? = null
+        var activeRouteName: String? = null
+        var connectResponseArrived: CompletableDeferred<Int>? = null
+        var anyDataReceived: AtomicBoolean? = null
+
         try {
-            val initialSock = socketFactory.createSocket(device, PSM)
-            val sock = try {
-                initialSock.connectCancellable()
-                initialSock
-            } catch (primaryError: IOException) {
-                initialSock.closeQuietly()
-                val fallbackSock = runCatching { socketFactory.createSecureSocket(device, PSM) }.getOrNull()
-                    ?: throw primaryError
-                log(TAG, Logging.Priority.WARN) {
-                    "Insecure L2CAP connect failed (${primaryError.message}), retrying with secure L2CAP socket for ${device.address}"
+            for ((index, route) in routes.withIndex()) {
+                val hasMoreRoutes = index < routes.lastIndex
+                val sock = try {
+                    route.create()
+                } catch (e: SecurityException) {
+                    attempts += AapRouteAttempt(route.name, route.secure, "permission_denied", e.message)
+                    lastError = e
+                    throw e
+                } catch (e: IllegalArgumentException) {
+                    attempts += AapRouteAttempt(route.name, route.secure, "psm_rejected", e.message)
+                    lastError = e
+                    continue
+                } catch (e: NoSuchMethodException) {
+                    attempts += AapRouteAttempt(route.name, route.secure, "no_such_method", e.message)
+                    lastError = e
+                    continue
+                } catch (e: ReflectiveOperationException) {
+                    attempts += AapRouteAttempt(route.name, route.secure, "reflection_blocked", e.message)
+                    lastError = e
+                    continue
+                } catch (e: IOException) {
+                    attempts += AapRouteAttempt(route.name, route.secure, "create_io_error", e.message)
+                    lastError = e
+                    continue
+                } catch (e: Throwable) {
+                    attempts += AapRouteAttempt(route.name, route.secure, "create_error", "${e::class.simpleName}: ${e.message}")
+                    lastError = e
+                    continue
                 }
+
                 try {
-                    fallbackSock.connectCancellable()
-                    fallbackSock
-                } catch (_: Exception) {
-                    fallbackSock.closeQuietly()
-                    throw primaryError
+                    sock.connectCancellable()
+                } catch (e: TimeoutCancellationException) {
+                    attempts += AapRouteAttempt(route.name, route.secure, "connect_timeout", e.message)
+                    lastError = e
+                    if (!hasMoreRoutes) throw e
+                    continue
+                } catch (e: SecurityException) {
+                    attempts += AapRouteAttempt(route.name, route.secure, "permission_denied", e.message)
+                    lastError = e
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IOException) {
+                    attempts += AapRouteAttempt(route.name, route.secure, "connect_io_error", e.message)
+                    lastError = e
+                    log(TAG, Logging.Priority.VERBOSE) { "Route ${route.name} connect failed: ${e.message}" }
+                    continue
+                } catch (e: Throwable) {
+                    attempts += AapRouteAttempt(route.name, route.secure, "connect_error", "${e::class.simpleName}: ${e.message}")
+                    lastError = e
+                    continue
                 }
+
+                // Socket connected! Start readLoop BEFORE sending Handshake so ConnectResponse can never be missed.
+                val crDeferred = CompletableDeferred<Int>()
+                val firstReadDeferred = CompletableDeferred<FirstReadOutcome>()
+                val dataFlag = AtomicBoolean(false)
+
+                socket = sock
+                reassembler.reset()
+                engine.onHandshakeSent()
+
+                val job = scope.launch(Dispatchers.IO) {
+                    readLoop(
+                        sock = sock,
+                        connectResponseArrived = crDeferred,
+                        firstReadOutcome = firstReadDeferred,
+                        anyDataReceived = dataFlag,
+                        allowRouteRetryOnImmediateEof = hasMoreRoutes,
+                    )
+                }
+                readerJob = job
+
+                try {
+                    writeFrame(sock, profile.encodeHandshake(), "Handshake")
+                } catch (e: IOException) {
+                    job.cancel()
+                    sock.closeQuietly()
+                    socket = null
+                    attempts += AapRouteAttempt(route.name, route.secure, "handshake_write_error", e.message)
+                    lastError = e
+                    engine.start(scope)
+                    continue
+                }
+
+                if (hasMoreRoutes) {
+                    val probe = withTimeoutOrNull(firstReadProbeMs) { firstReadDeferred.await() }
+                    if (probe == FirstReadOutcome.IMMEDIATE_EOF) {
+                        log(TAG, Logging.Priority.WARN) {
+                            "Route ${route.name} hit immediate EOF before handshake response — switching route"
+                        }
+                        job.cancel()
+                        sock.closeQuietly()
+                        socket = null
+                        readerJob = null
+                        reassembler.reset()
+                        attempts += AapRouteAttempt(route.name, route.secure, "eof_on_first_read")
+                        lastError = IOException("Immediate EOF on route ${route.name}")
+                        engine.start(scope)
+                        continue
+                    }
+                    if (probe == FirstReadOutcome.PEER_REJECTED) {
+                        attempts += AapRouteAttempt(route.name, route.secure, "peer_rejected")
+                        updateDiagnostics(
+                            error = null,
+                            attempts = attempts,
+                            lastRouteName = route.name,
+                            peerRejected = true,
+                        )
+                        return@withContext
+                    }
+                }
+
+                attempts += AapRouteAttempt(route.name, route.secure, "connected")
+                activeSock = sock
+                activeRouteName = route.name
+                connectResponseArrived = crDeferred
+                anyDataReceived = dataFlag
+                log(TAG, Logging.Priority.INFO) { "Connected to ${device.address} via route=${route.name}" }
+                break
             }
-            socket = sock
-            log(TAG, Logging.Priority.INFO) { "Connected to ${device.address}" }
 
-            engine.onHandshakeSent()
-
-            // Send handshake
-            val handshake = profile.encodeHandshake()
-            sock.outputStream.write(handshake)
-            sock.outputStream.flush()
-            log(TAG) { "Handshake sent" }
-
-            // Send InitExt — enables advanced features on H2+ devices, ignored by older models
-            sock.outputStream.write(profile.encodeInitExt())
-            sock.outputStream.flush()
-            log(TAG) { "InitExt sent" }
-
-            // Send notification enable packets — tells device to push battery/settings updates
-            for (packet in profile.encodeNotificationEnable()) {
-                sock.outputStream.write(packet)
-                sock.outputStream.flush()
-            }
-            log(TAG) { "Notification enable sent" }
-
-            // Send 0x29 EQ unlock packet — required by firmware to accept Custom EQ (0x63) writes
-            profile.encodeEqUnlock()?.let { eqUnlock ->
-                sock.outputStream.write(eqUnlock)
-                sock.outputStream.flush()
-                log(TAG) { "EQ unlock sent" }
+            val sock = activeSock
+            if (sock == null) {
+                val ctors = runCatching { socketFactory.describeSocketConstructors() }.getOrDefault(emptyList())
+                updateDiagnostics(
+                    error = lastError,
+                    attempts = attempts,
+                    lastRouteName = attempts.lastOrNull()?.routeName,
+                    socketConstructors = ctors,
+                )
+                throw (lastError ?: IOException("All L2CAP socket routes failed for ${device.address}"))
             }
 
-            // Request private keys (IRK + ENC) for BLE encrypted battery
-            profile.encodePrivateKeyRequest()?.let { keyReq ->
-                sock.outputStream.write(keyReq)
-                sock.outputStream.flush()
-                log(TAG) { "Private key request sent" }
+            diagnostics = TransportDiagnostics(
+                failureReason = AapFailureReason.NONE,
+                lastRouteName = activeRouteName,
+                routeAttempts = attempts.toList(),
+            )
+
+            // Launch throttled post-handshake initialization + same-socket retry in scope.
+            val crWait = connectResponseArrived!!
+            val dataFlag = anyDataReceived!!
+            handshakeJob = scope.launch(Dispatchers.IO) {
+                runPostHandshakeSequence(sock, crWait, dataFlag)
             }
 
-            // Launch read loop in the provided scope — connect() returns immediately
-            readerJob = scope.launch(Dispatchers.IO) { readLoop(sock) }
-
-            // Handshake watchdog: the socket can connect and the handshake be sent, but if the peer
-            // never replies the engine sits in HANDSHAKING forever (blocking read, no deadline).
-            // Bound it: if neither READY nor DISCONNECTED is reached in time, tear the socket down so
-            // the reconnect path can recover. READY / an earlier DISCONNECTED end the wait with no action.
-            scope.launch {
+            // Handshake watchdog: tear down if neither READY nor DISCONNECTED within handshakeTimeout.
+            // Once READY, memorize the winning L2CAP route for instant 1-shot reconnects.
+            watchdogJob = scope.launch {
                 val settled = withTimeoutOrNull(handshakeTimeout) {
                     state.first {
                         it.connectionState == AapPodState.ConnectionState.READY ||
-                                it.connectionState == AapPodState.ConnectionState.DISCONNECTED
+                            it.connectionState == AapPodState.ConnectionState.DISCONNECTED
                     }
                 }
-                // Re-check after the timeout: READY may have landed in the boundary race between
-                // withTimeoutOrNull cancelling and us getting here — don't tear down a live session.
-                if (settled == null && state.value.connectionState != AapPodState.ConnectionState.READY) {
+                if (settled?.connectionState == AapPodState.ConnectionState.READY) {
+                    activeRouteName?.let { routeName ->
+                        runCatching { socketFactory.rememberSuccessfulRoute(device.address, routeName) }
+                    }
+                } else if (settled == null && state.value.connectionState != AapPodState.ConnectionState.READY) {
                     log(TAG, Logging.Priority.WARN) {
                         "Handshake timed out after $handshakeTimeout for ${device.address} — disconnecting"
                     }
+                    handshakeTimedOut.set(true)
+                    updateDiagnostics(
+                        error = null,
+                        attempts = attempts,
+                        lastRouteName = activeRouteName,
+                        handshakeTimedOut = true,
+                    )
                     disconnect()
                 }
             }
         } catch (e: Exception) {
             log(TAG, Logging.Priority.ERROR) { "Connection failed: $e" }
+            if (diagnostics.failureReason == AapFailureReason.NONE) {
+                val ctors = runCatching { socketFactory.describeSocketConstructors() }.getOrDefault(emptyList())
+                updateDiagnostics(
+                    error = e,
+                    attempts = attempts,
+                    lastRouteName = activeRouteName ?: attempts.lastOrNull()?.routeName,
+                    socketConstructors = ctors,
+                )
+            }
             cleanupSocket()
+            readerJob?.cancel()
+            readerJob = null
+            handshakeJob?.cancel()
+            handshakeJob = null
+            watchdogJob?.cancel()
+            watchdogJob = null
             engine.reset()
             throw e
+        }
+    }
+
+    private suspend fun runPostHandshakeSequence(
+        sock: BluetoothSocket,
+        connectResponseArrived: CompletableDeferred<Int>,
+        anyDataReceived: AtomicBoolean,
+    ) {
+        try {
+            // Wait briefly for ConnectResponse (0x0001) before sending InitExt / subscriptions.
+            val status = withTimeoutOrNull(connectResponseWaitMs) { connectResponseArrived.await() }
+            if (status != null && status != 0) return
+            if (disconnected.get() || peerRejected.get() || socket !== sock) return
+
+            // 1. InitExt (0x4D) — H2+ models only
+            profile.encodeInitExt()?.let { initExt ->
+                delay(handshakeStepDelayMs)
+                if (disconnected.get() || socket !== sock) return
+                writeFrame(sock, initExt, "InitExt")
+            }
+
+            // 2. NotificationEnable (0x0F)
+            delay(handshakeStepDelayMs)
+            if (disconnected.get() || socket !== sock) return
+            for (packet in profile.encodeNotificationEnable()) {
+                if (disconnected.get() || socket !== sock) return
+                writeFrame(sock, packet, "NotificationEnable")
+            }
+
+            // 3. PrivateKeyRequest (0x30) + optional CaseInfoProbe (0x22)
+            // Note: 0x29 EqUnlock is deferred until READY (or on-demand before SetCustomEq) so the
+            // initial handshake stays lean and matches the v0.4.2 stability baseline.
+            delay(handshakeStepDelayMs)
+            if (disconnected.get() || socket !== sock) return
+            profile.encodePrivateKeyRequest()?.let { keyReq ->
+                writeFrame(sock, keyReq, "PrivateKeyRequest")
+            }
+            profile.encodeCaseInfoRequest()?.let { caseReq ->
+                writeFrame(sock, caseReq, "CaseInfoProbe")
+            }
+
+            // 4. Wait up to resubscribeDelayMs for READY; retry subscriptions once if silent.
+            val settledEarly = withTimeoutOrNull(resubscribeDelayMs) {
+                state.first {
+                    it.connectionState == AapPodState.ConnectionState.READY ||
+                        it.connectionState == AapPodState.ConnectionState.DISCONNECTED
+                }
+            }
+            if (settledEarly == null &&
+                !disconnected.get() &&
+                socket === sock &&
+                state.value.connectionState == AapPodState.ConnectionState.HANDSHAKING &&
+                !anyDataReceived.get()
+            ) {
+                log(TAG, Logging.Priority.INFO) {
+                    "No device data after ${resubscribeDelayMs}ms on ${device.address} — resending subscriptions on same socket"
+                }
+                profile.encodeInitExt()?.let { writeFrame(sock, it, "InitExt(retry)") }
+                for (packet in profile.encodeNotificationEnable()) {
+                    writeFrame(sock, packet, "NotificationEnable(retry)")
+                }
+            }
+
+            // 5. Deferred 0x29 EQ unlock strictly after READY on Dispatchers.IO so the initial
+            // handshake stays lean and never races ahead of audio/ANC negotiation.
+            val settled = settledEarly ?: state.first {
+                it.connectionState == AapPodState.ConnectionState.READY ||
+                    it.connectionState == AapPodState.ConnectionState.DISCONNECTED
+            }
+            if (settled.connectionState == AapPodState.ConnectionState.READY &&
+                profile.encodeEqUnlock() != null &&
+                !eqUnlockSent.get()
+            ) {
+                if (postReadyEqUnlockDelayMs > 0L) delay(postReadyEqUnlockDelayMs)
+                if (!disconnected.get() && socket === sock && !eqUnlockSent.get()) {
+                    ensureEqUnlockSent()
+                }
+            }
+        } catch (_: CancellationException) {
+            // Normal teardown
+        } catch (e: Exception) {
+            if (!disconnected.get()) {
+                log(TAG, Logging.Priority.WARN) { "Post-handshake sequence failed: ${e.message}" }
+            }
         }
     }
 
@@ -177,16 +440,28 @@ internal class AapConnection(
     }
 
     private fun closeSession() {
-        // Reader EOF/peer termination, watchdog and manager can all retire the same session.
-        // One owner closes the socket and clears pending commands/timers; late reader cleanup is inert.
         if (!disconnected.compareAndSet(false, true)) return
         log(TAG, Logging.Priority.INFO) { "Disconnecting" }
+        handshakeJob?.cancel()
+        handshakeJob = null
+        watchdogJob?.cancel()
+        watchdogJob = null
         readerJob?.cancel()
         readerJob = null
         cleanupSocket()
-        framer.reset()
-        // A rejected ConnectResponse already reset the engine.
+        reassembler.reset()
         if (state.value.connectionState != AapPodState.ConnectionState.DISCONNECTED) engine.reset()
+    }
+
+    /**
+     * Guarantees the 0x29 EQ unlock packet has been written on the active socket before any
+     * Custom EQ (0x63) command is transmitted.
+     */
+    suspend fun ensureEqUnlockSent() {
+        val sock = socket ?: return
+        if (disconnected.get()) return
+        if (eqUnlockSent.get()) return
+        dispatchEqUnlock(sock)
     }
 
     suspend fun send(command: AapCommand) {
@@ -194,6 +469,9 @@ internal class AapConnection(
     }
 
     private suspend fun sendRaw(command: AapCommand) {
+        if (command is AapCommand.SetCustomEq) {
+            ensureEqUnlockSent()
+        }
         val bytes = profile.encodeCommand(command)
         writeMutex.withLock {
             withContext(Dispatchers.IO) {
@@ -207,113 +485,170 @@ internal class AapConnection(
         }
     }
 
-    private suspend fun readLoop(sock: BluetoothSocket) = withContext(Dispatchers.IO) {
-        val buf = ByteArray(2048)
+    private suspend fun writeFrame(sock: BluetoothSocket, bytes: ByteArray, label: String) {
+        writeMutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (disconnected.get() || socket !== sock) throw IOException("Session is disconnected")
+                sock.outputStream.write(bytes)
+                sock.outputStream.flush()
+                val hex = bytes.joinToString(" ") { "%02X".format(it) }
+                log(TAG, Logging.Priority.VERBOSE) { "SEND $label len=${bytes.size} raw=$hex" }
+            }
+        }
+    }
+
+    private suspend fun dispatchEqUnlock(sock: BluetoothSocket) {
+        val bytes = profile.encodeEqUnlock() ?: return
+        try {
+            writeFrame(sock, bytes, "EqUnlock")
+            eqUnlockSent.set(true)
+        } catch (e: Exception) {
+            log(TAG, Logging.Priority.WARN) { "EqUnlock send failed: ${e.message}" }
+        }
+    }
+
+    private suspend fun readLoop(
+        sock: BluetoothSocket,
+        connectResponseArrived: CompletableDeferred<Int>,
+        firstReadOutcome: CompletableDeferred<FirstReadOutcome>,
+        anyDataReceived: AtomicBoolean,
+        allowRouteRetryOnImmediateEof: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        val buf = ByteArray(READ_BUFFER_SIZE)
+        var sawAnyPacket = false
 
         try {
             while (isActive) {
                 val len = sock.inputStream.read(buf)
                 if (len == -1) {
                     log(TAG) { "Stream closed by remote" }
+                    if (!sawAnyPacket) {
+                        firstReadOutcome.complete(FirstReadOutcome.IMMEDIATE_EOF)
+                        if (allowRouteRetryOnImmediateEof) {
+                            // Let connect() switch to the next candidate route cleanly.
+                            return@withContext
+                        }
+                        if (diagnostics.failureReason == AapFailureReason.NONE && !wasEverReady) {
+                            val updatedAttempts = diagnostics.routeAttempts +
+                                AapRouteAttempt(
+                                    routeName = diagnostics.lastRouteName ?: "unknown",
+                                    secure = true,
+                                    outcome = "eof_on_first_read",
+                                )
+                            updateDiagnostics(
+                                error = IOException("Stream closed before handshake response"),
+                                attempts = updatedAttempts,
+                                lastRouteName = diagnostics.lastRouteName,
+                            )
+                        }
+                    }
                     break
                 }
 
-                // L2CAP SEQPACKET: each read() returns exactly one complete frame
-                val raw = buf.copyOfRange(0, len)
-                val packet = AapPacket.parse(raw)
-                if (packet == null) {
-                    val hex = raw.joinToString(" ") { "%02X".format(it) }
-                    log(TAG, Logging.Priority.INFO) { "Unparseable AAP frame len=${raw.size} raw=$hex" }
-                    continue
-                }
+                val chunk = buf.copyOfRange(0, len)
+                val frames = reassembler.feed(chunk)
+                for (raw in frames) {
+                    val packet = AapPacket.parse(raw)
+                    if (packet == null) {
+                        val hex = raw.joinToString(" ") { "%02X".format(it) }
+                        log(TAG, Logging.Priority.INFO) { "Unparseable AAP frame len=${raw.size} raw=$hex" }
+                        continue
+                    }
 
-                when (packet) {
-                    is AapPacket.Message -> engine.processMessage(packet)
-                    is AapPacket.ConnectResponse -> {
-                        if (packet.service != AAP_SERVICE) {
-                            log(TAG) { "Ignoring ConnectResponse for unrelated service=0x${"%04X".format(packet.service)}" }
-                            continue
+                    sawAnyPacket = true
+
+                    when (packet) {
+                        is AapPacket.Message -> {
+                            firstReadOutcome.complete(FirstReadOutcome.DATA_RECEIVED)
+                            if (packet.commandType != AapMessageType.CONTROL.value) {
+                                anyDataReceived.set(true)
+                            }
+                            engine.processMessage(packet)
                         }
-                        engine.processConnectResponse(packet)
-                        if (packet.status != 0) break
-                        dispatchEqUnlock()
-                        dispatchCaseInfoProbe()
-                    }
-                    is AapPacket.Disconnect -> {
-                        log(TAG, Logging.Priority.INFO) {
-                            "Disconnect received: service=0x${"%04X".format(packet.service)} status=0x${"%04X".format(packet.status)}"
+
+                        is AapPacket.ConnectResponse -> {
+                            if (packet.service != AAP_SERVICE) {
+                                log(TAG) { "Ignoring ConnectResponse for unrelated service=0x${"%04X".format(packet.service)}" }
+                                continue
+                            }
+                            connectResponseArrived.complete(packet.status)
+                            if (packet.status != 0) {
+                                peerRejected.set(true)
+                                firstReadOutcome.complete(FirstReadOutcome.PEER_REJECTED)
+                                updateDiagnostics(
+                                    error = null,
+                                    attempts = diagnostics.routeAttempts,
+                                    lastRouteName = diagnostics.lastRouteName,
+                                    peerRejected = true,
+                                )
+                                engine.processConnectResponse(packet)
+                                return@withContext
+                            }
+                            firstReadOutcome.complete(FirstReadOutcome.DATA_RECEIVED)
+                            engine.processConnectResponse(packet)
                         }
-                        // The service has ended even if the peer leaves the L2CAP input open.
-                        if (packet.service == AAP_SERVICE) break
-                    }
-                    is AapPacket.DisconnectResponse -> {
-                        log(TAG) { "DisconnectResponse received: service=0x${"%04X".format(packet.service)}" }
-                    }
-                    is AapPacket.Connect -> {
-                        // Unexpected — we're the source, not the peer. Log and ignore.
-                        log(TAG, Logging.Priority.WARN) {
-                            "Unexpected Connect packet from peer: service=0x${"%04X".format(packet.service)}"
+
+                        is AapPacket.Disconnect -> {
+                            log(TAG, Logging.Priority.INFO) {
+                                "Disconnect received: service=0x${"%04X".format(packet.service)} status=0x${"%04X".format(packet.status)}"
+                            }
+                            if (packet.service == AAP_SERVICE) return@withContext
                         }
-                    }
-                    is AapPacket.Unknown -> {
-                        val hex = packet.raw.joinToString(" ") { "%02X".format(it) }
-                        log(TAG, Logging.Priority.INFO) {
-                            "Unknown AAP packet type=0x${"%04X".format(packet.packetType)} len=${packet.raw.size} raw=$hex"
+
+                        is AapPacket.DisconnectResponse -> {
+                            log(TAG) { "DisconnectResponse received: service=0x${"%04X".format(packet.service)}" }
+                        }
+
+                        is AapPacket.Connect -> {
+                            log(TAG, Logging.Priority.WARN) {
+                                "Unexpected Connect packet from peer: service=0x${"%04X".format(packet.service)}"
+                            }
+                        }
+
+                        is AapPacket.Unknown -> {
+                            val hex = packet.raw.joinToString(" ") { "%02X".format(it) }
+                            log(TAG, Logging.Priority.INFO) {
+                                "Unknown AAP packet type=0x${"%04X".format(packet.packetType)} len=${packet.raw.size} raw=$hex"
+                            }
                         }
                     }
                 }
             }
         } catch (e: IOException) {
-            if (isActive) log(TAG, Logging.Priority.ERROR) { "Read error: $e" }
+            if (isActive) {
+                log(TAG, Logging.Priority.ERROR) { "Read error: $e" }
+                if (!sawAnyPacket) {
+                    firstReadOutcome.complete(FirstReadOutcome.IMMEDIATE_EOF)
+                }
+            }
         } finally {
-            closeSession()
+            // Only retire the session if this reader still owns the active socket.
+            if (socket === sock && !(allowRouteRetryOnImmediateEof && !sawAnyPacket)) {
+                closeSession()
+            }
         }
     }
 
-    /**
-     * Fire-and-forget 0x29 unlock frame sent right after ConnectResponse so firmware
-     * accepts Custom EQ (0x63) writes even if pre-ConnectResponse packets are ignored.
-     */
-    private suspend fun dispatchEqUnlock() {
-        val bytes = profile.encodeEqUnlock() ?: return
-        try {
-            writeMutex.withLock {
-                withContext(Dispatchers.IO) {
-                    val sock = socket ?: return@withContext
-                    sock.outputStream.write(bytes)
-                    sock.outputStream.flush()
-                    val hex = bytes.joinToString(" ") { "%02X".format(it) }
-                    log(TAG, Logging.Priority.VERBOSE) { "SEND EqUnlock len=${bytes.size} raw=$hex" }
-                }
-            }
-        } catch (e: Exception) {
-            log(TAG, Logging.Priority.WARN) { "EqUnlock send failed: $e" }
-        }
-    }
-
-    /**
-     * Fire-and-forget Case Info request (message type 0x22). Sent after a
-     * successful Connect Response. Not an AapCommand — bypasses the outbound
-     * queue, ear-gating, and pending-settings counter. If the device doesn't
-     * reply, nothing happens; the next connect attempt re-probes.
-     */
-    private suspend fun dispatchCaseInfoProbe() {
-        val bytes = profile.encodeCaseInfoRequest() ?: return
-        try {
-            writeMutex.withLock {
-                withContext(Dispatchers.IO) {
-                    val sock = socket ?: return@withContext
-                    sock.outputStream.write(bytes)
-                    sock.outputStream.flush()
-                    val hex = bytes.joinToString(" ") { "%02X".format(it) }
-                    log(TAG, Logging.Priority.VERBOSE) { "SEND CaseInfoProbe len=${bytes.size} raw=$hex" }
-                }
-            }
-        } catch (e: Exception) {
-            // Non-critical: the probe is fire-and-forget; a send failure just means
-            // we don't get Case Info this session. No retry, no state change.
-            log(TAG, Logging.Priority.WARN) { "CaseInfoProbe send failed: $e" }
-        }
+    private fun updateDiagnostics(
+        error: Throwable?,
+        attempts: List<AapRouteAttempt>,
+        lastRouteName: String?,
+        peerRejected: Boolean = false,
+        handshakeTimedOut: Boolean = false,
+        socketConstructors: List<String> = diagnostics.socketConstructors,
+    ) {
+        val reason = AapFailureClassifier.classify(
+            error = error,
+            attempts = attempts,
+            peerRejected = peerRejected,
+            handshakeTimedOut = handshakeTimedOut,
+        )
+        diagnostics = TransportDiagnostics(
+            failureReason = reason,
+            lastRouteName = lastRouteName,
+            routeAttempts = attempts.toList(),
+            socketConstructors = socketConstructors,
+        )
     }
 
     private fun cleanupSocket() {
@@ -358,14 +693,14 @@ internal class AapConnection(
     companion object {
         private const val PSM = 0x1001
         private const val AAP_SERVICE = 0x0004
+        private const val READ_BUFFER_SIZE = 8192
         internal val DEFAULT_CONNECT_TIMEOUT = 5.seconds
-
-        /**
-         * Upper bound on the post-handshake wait for the first sign of life (READY). Normal
-         * handshakes complete in well under 2s; 10s tolerates a congested 2.4 GHz band before
-         * giving up so the reconnect path can recover instead of wedging in HANDSHAKING forever.
-         */
         internal val DEFAULT_HANDSHAKE_TIMEOUT = 10.seconds
+        internal const val DEFAULT_FIRST_READ_PROBE_MS = 600L
+        internal const val DEFAULT_CONNECT_RESPONSE_WAIT_MS = 600L
+        internal const val DEFAULT_HANDSHAKE_STEP_DELAY_MS = 80L
+        internal const val DEFAULT_RESUBSCRIBE_DELAY_MS = 1_500L
+        internal const val DEFAULT_POST_READY_EQ_UNLOCK_DELAY_MS = 500L
         private val TAG = logTag("AAP", "Connection")
     }
 }

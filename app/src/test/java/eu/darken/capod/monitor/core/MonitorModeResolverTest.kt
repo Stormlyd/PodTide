@@ -100,14 +100,14 @@ class MonitorModeResolverTest : BaseTest() {
     }
 
     @Test
-    fun `first addressed profile controls mode - addressed primary case 2 + addressed secondary case 3 - AUTOMATIC`() = runTest {
+    fun `any addressed autoConnect profile keeps ALWAYS even when primary has autoConnect off`() = runTest {
         profilesFlow.value = listOf(
             profile(id = "primary", autoConnect = false),
             profile(id = "secondary", autoConnect = true),
         )
         nudgeFlow.value = NudgeAvailability.AVAILABLE
 
-        resolver.effectiveMode.first() shouldBe MonitorMode.AUTOMATIC
+        resolver.effectiveMode.first() shouldBe MonitorMode.ALWAYS
     }
 
     @Test
@@ -154,7 +154,7 @@ class MonitorModeResolverTest : BaseTest() {
     }
 
     @Test
-    fun `reorder among addressed profiles still flips the mode, unpaired stays ignored`() = runTest {
+    fun `reordering addressed profiles keeps ALWAYS whenever any addressed profile enables autoConnect`() = runTest {
         val unpaired = profile(id = "unpaired", address = null)
         val addressedAuto = profile(id = "addressedAuto", autoConnect = true)
         val addressedManual = profile(id = "addressedManual", autoConnect = false)
@@ -164,6 +164,9 @@ class MonitorModeResolverTest : BaseTest() {
         resolver.effectiveMode.first() shouldBe MonitorMode.ALWAYS
 
         profilesFlow.value = listOf(unpaired, addressedManual, addressedAuto)
+        resolver.effectiveMode.first() shouldBe MonitorMode.ALWAYS
+
+        profilesFlow.value = listOf(unpaired, addressedManual)
         resolver.effectiveMode.first() shouldBe MonitorMode.AUTOMATIC
     }
 

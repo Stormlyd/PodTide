@@ -49,6 +49,7 @@ import eu.darken.capod.main.ui.components.icon
 import eu.darken.capod.main.ui.components.shortLabel
 import eu.darken.capod.main.ui.devicesettings.components.SettingsCompoundHeader
 import eu.darken.capod.main.ui.devicesettings.previewFullState
+import eu.darken.capod.main.ui.overview.cards.components.AdaptiveNoiseControl
 import eu.darken.capod.main.ui.overview.cards.components.AncModeSelector
 import eu.darken.capod.monitor.core.PodDevice
 import eu.darken.capod.monitor.core.AapStage
@@ -252,24 +253,27 @@ private fun AdaptiveNoiseSlider(
     enabled: Boolean,
     isAdaptiveMode: Boolean,
 ) {
-    var sliderValue by remember(level) { mutableIntStateOf(level) }
-    val subtitleRes = if (isAdaptiveMode) {
-        R.string.device_settings_adaptive_noise_description
-    } else {
-        R.string.device_settings_adaptive_noise_requires_adaptive
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        AdaptiveNoiseControl(
+            level = level,
+            enabled = enabled && isAdaptiveMode,
+            onLevelChange = onLevelChange,
+            showHeader = true,
+            showDescription = isAdaptiveMode,
+        )
+        if (!isAdaptiveMode) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.device_settings_adaptive_noise_requires_adaptive),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
-    SettingsSliderItem(
-        icon = Icons.TwoTone.GraphicEq,
-        title = stringResource(R.string.device_settings_adaptive_noise_label),
-        subtitle = stringResource(subtitleRes),
-        value = sliderValue.toFloat(),
-        onValueChange = { sliderValue = it.toInt() },
-        onValueChangeFinished = { onLevelChange(sliderValue) },
-        valueRange = 0f..100f,
-        steps = 99,
-        enabled = enabled && isAdaptiveMode,
-        valueLabel = { "${it.toInt()}%" },
-    )
 }
 
 @Composable
@@ -394,11 +398,13 @@ private fun AapSetting.AncMode.Value.listeningModeCycleDialogLabel(
 }
 
 @StringRes
-private fun noiseControlPendingText(device: PodDevice): Int = when (device.aapStage) {
-    AapStage.NOT_CONNECTED -> R.string.noise_control_waiting_system
-    AapStage.NO_SESSION -> R.string.noise_control_channel_failed
-    AapStage.OPENING, AapStage.HANDSHAKING -> R.string.noise_control_waiting_channel
-    AapStage.READY -> R.string.noise_control_waiting_state
+private fun noiseControlPendingText(device: PodDevice): Int = when {
+    device.aapStage == AapStage.NOT_CONNECTED -> R.string.noise_control_waiting_system
+    device.aapStage == AapStage.READY -> R.string.noise_control_waiting_state
+    device.aapFailureReason.isPhoneStackUnsupported -> R.string.noise_control_channel_phone_unsupported
+    device.aapFailureReason.isChannelContention -> R.string.noise_control_channel_occupied
+    device.aapStage == AapStage.NO_SESSION -> R.string.noise_control_channel_failed
+    else -> R.string.noise_control_waiting_channel
 }
 
 @Preview2

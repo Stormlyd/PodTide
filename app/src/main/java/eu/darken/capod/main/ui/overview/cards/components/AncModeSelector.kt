@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
@@ -47,9 +48,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import eu.darken.capod.common.appleui.AppleTokens
+import eu.darken.capod.common.appleui.PodTideHaptics
+import eu.darken.capod.common.appleui.currentHapticView
 import eu.darken.capod.common.compose.Preview2
 import eu.darken.capod.common.compose.PreviewWrapper
 import eu.darken.capod.main.ui.components.icon
@@ -58,11 +63,11 @@ import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val TrackShape = RoundedCornerShape(16.dp)
-private val ThumbShape = RoundedCornerShape(12.dp)
+private val TrackShape = RoundedCornerShape(18.dp)
+private val ThumbShape = RoundedCornerShape(14.dp)
 private val TrackInset = 4.dp
-private val TrackHeight = 48.dp
-private val CollapsedSlotWidth = 52.dp
+private val TrackHeight = 46.dp
+private val CollapsedSlotWidth = 50.dp
 
 /**
  * Listening-mode picker: one thumb travelling across a filled track, naming only the mode it sits
@@ -117,18 +122,20 @@ fun AncModeSelector(
         0f
     }
 
-    val accent = MaterialTheme.colorScheme.primary
-    val activeContent = if (isPending) accent else MaterialTheme.colorScheme.onPrimary
-    val idleContent = MaterialTheme.colorScheme.onSurfaceVariant
+    val palette = AppleTokens.palette
+    val hapticView = currentHapticView()
+    val accent = palette.accent
+    val thumbBg = if (palette.isDark) Color(0xFF3A3A3D) else Color.White
+    val activeContent = if (isPending) accent else accent
+    val idleContent = palette.secondaryInk
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (enabled) Modifier else Modifier.alpha(0.5f)),
+            .then(if (enabled) Modifier else Modifier.alpha(0.45f)),
         shape = TrackShape,
-        // Same tonal step as the battery panel above it, so the two read as siblings and the thumb
-        // is the only thing in the card competing with the gauges for attention.
-        tonalElevation = 4.dp,
+        color = palette.recessedTrack,
+        tonalElevation = 0.dp,
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -140,16 +147,9 @@ fun AncModeSelector(
             val collapsedWidth = minOf(CollapsedSlotWidth, equalWidth)
             val expandedWidth = maxWidth - collapsedWidth * (slots - 1)
 
-            // The spring is underdamped and overshoots past the end slots; clamp before deriving any
-            // geometry, otherwise the reveals stop summing to 1 and the slots no longer fill the row.
             val position = animatedIndex.coerceIn(0f, (slots - 1).toFloat())
-            // Distance to the (fractional) thumb position drives slot width, label reveal and tint
-            // alike, so geometry and content stay in lockstep for the whole travel.
             val reveals = supportedModes.indices.map { (1f - abs(it - position)).coerceIn(0f, 1f) }
             val widths = reveals.map { collapsedWidth + (expandedWidth - collapsedWidth) * it }
-            // Everything left of the thumb is collapsed by definition, so its leading edge is just
-            // the fractional position in collapsed-slot units. Summing the animating widths instead
-            // would overshoot the target and crawl back.
             val thumbOffset = collapsedWidth * position
 
             Box(
@@ -158,8 +158,20 @@ fun AncModeSelector(
                     .width(expandedWidth)
                     .fillMaxHeight()
                     .alpha(thumbAlpha)
+                    .then(
+                        if (!isPending) {
+                            Modifier.shadow(
+                                elevation = if (palette.isDark) 2.dp else 3.dp,
+                                shape = ThumbShape,
+                                ambientColor = Color(0x24000000),
+                                spotColor = Color(0x24000000),
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clip(ThumbShape)
-                    .background(if (isPending) accent.copy(alpha = pendingFill) else accent)
+                    .background(if (isPending) accent.copy(alpha = pendingFill) else thumbBg)
                     .then(if (isPending) Modifier.border(1.5.dp, accent, ThumbShape) else Modifier),
             )
 
@@ -175,14 +187,15 @@ fun AncModeSelector(
                         reveal = reveals[index],
                         width = widths[index],
                         contentColor = when {
-                            // Mid-flight the still-active mode keeps an accent tint, so it stays
-                            // readable what the pods are doing while the request is unconfirmed.
                             isPending && index == currentIndex -> accent
                             else -> lerp(idleContent, activeContent, reveals[index])
                         },
                         selected = index == targetIndex,
                         enabled = enabled,
-                        onClick = { onModeSelected(mode) },
+                        onClick = {
+                            PodTideHaptics.toggle(hapticView, true)
+                            onModeSelected(mode)
+                        },
                     )
                 }
             }

@@ -1,10 +1,10 @@
 package eu.darken.capod.common.bluetooth.l2cap
 
 import eu.darken.capod.common.debug.logging.Logging.Priority.VERBOSE
+import eu.darken.capod.common.debug.logging.Logging.Priority.WARN
 import eu.darken.capod.common.debug.logging.log
 import eu.darken.capod.common.debug.logging.logTag
 import java.lang.invoke.MethodHandles
-import java.lang.invoke.MethodType
 import java.lang.reflect.Method
 
 /**
@@ -34,14 +34,25 @@ object HiddenApiBypass {
         }
     }
 
+    /**
+     * Convenience entry point for Bluetooth hidden API exemptions. Never throws; returns
+     * [Result.failure] when ART reflection/Unsafe fails so callers can classify it accurately.
+     */
+    fun ensureBluetoothExempted(): Result<Unit> = runCatching {
+        setExemptions("Landroid/bluetooth/")
+    }.onFailure { e ->
+        log(TAG, WARN) { "ensureBluetoothExempted() failed: ${e::class.simpleName}: ${e.message}" }
+    }
+
     @Synchronized
     fun setExemptions(vararg prefixes: String) {
-        // Merge with existing prefixes (VMRuntime.setHiddenApiExemptions replaces, not merges)
+        // Merge with existing prefixes (VMRuntime.setHiddenApiExemptions replaces, not merges).
+        // Do NOT mutate exemptedPrefixes until VMRuntime.setHiddenApiExemptions actually succeeds,
+        // otherwise a transient or unsupported failure permanently poisons future retries.
         val newPrefixes = prefixes.filter { it !in exemptedPrefixes }
         if (newPrefixes.isEmpty()) return
 
-        exemptedPrefixes.addAll(newPrefixes)
-        val allPrefixes = exemptedPrefixes.toTypedArray()
+        val allPrefixes = (exemptedPrefixes + newPrefixes).toTypedArray()
 
         val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredMethod("getUnsafe").invoke(null)
         val unsafeClass = unsafe::class.java
@@ -133,5 +144,14 @@ object HiddenApiBypass {
 
         if (runtime == null) throw RuntimeException("VMRuntime.getRuntime() not found in method array")
         if (!exemptionsSet) throw RuntimeException("VMRuntime.setHiddenApiExemptions() not found in method array")
+
+        // Record prefixes only after VMRuntime accepted them.
+        exemptedPrefixes.addAll(newPrefixes)
+    }
+
+    internal fun resetForTesting() {
+        synchronized(this) {
+            exemptedPrefixes.clear()
+        }
     }
 }

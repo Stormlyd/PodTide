@@ -35,10 +35,10 @@ class CustomEqProtocolTest {
     }
 
     @Test
-    fun `truncated frames and trailing bytes are rejected`() {
+    fun `truncated frames are rejected while valid frames with trailing bytes decode cleanly`() {
         for (length in 0 until enabled.size) decode(enabled.copyOf(length)).shouldBeNull()
-        decode(enabled + byteArrayOf(0)).shouldBeNull()
-        decode(enabled + enabled).shouldBeNull()
+        decode(enabled + byteArrayOf(0)) shouldBe AapSetting.CustomEq(2, 0, 50, 100)
+        decode(enabled + byteArrayOf(0x01, 0x02)) shouldBe AapSetting.CustomEq(2, 0, 50, 100)
     }
 
     @Test

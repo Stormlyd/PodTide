@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
     <string name="custom_eq_title">三频段均衡器 · 实验功能</string>
-    <string name="custom_eq_description">仅供 AirPods Pro 3 试用。调整草稿后点“应用”发送；设备回报前不视为生效。</string>
+    <string name="custom_eq_description">调整低、中、高频草稿后点击“应用”发送；适用于支持自定义均衡器的耳机型号与较新固件。</string>
     <string name="custom_eq_recommended">推荐</string>
     <string name="custom_eq_custom">自定义</string>
     <string name="custom_eq_low">低频</string>
@@ -17,5 +17,15 @@
     <string name="custom_eq_not_confirmed">均衡器设置未得到设备确认，请重试。</string>
     <string name="custom_eq_current">设备当前已是该设置。</string>
     <string name="custom_eq_device_now_matches">设备现已报告了本次请求的设置。</string>
-    <string name="custom_eq_unconfirmed">尚未收到匹配的设备回报，写入可能仍未生效。</string>
+    <string name="custom_eq_unconfirmed">已发送至耳机（部分耳机不会立即回传状态，请直接试听确认）。</string>
+    <string name="custom_eq_in_case_blocked">请至少取出一只耳机出盒后再应用均衡器设置。</string>
+    <string name="custom_eq_blocked_phone_stack">当前手机系统版本暂不支持均衡器所需的高级控制通道，更新手机系统后将自动解锁。</string>
+    <string name="custom_eq_blocked_channel_occupied">高级控制通道正被手机自带耳机管理占用，可尝试关闭系统原生耳机弹窗后点击重试。</string>
+    <string name="custom_eq_blocked_old_firmware">当前耳机固件版本较低，暂不支持自定义均衡器，请尝试将耳机固件更新至较新版本。</string>
+    <string name="custom_eq_blocked_model_unsupported">当前耳机型号不支持自定义均衡器功能。</string>
+    <string name="custom_eq_blocked_awaiting_channel">请确保耳机已连接手机音频，待控制通道就绪后再应用设置。</string>
+    <string name="custom_eq_tile_old_firmware">当前耳机固件暂不支持</string>
+    <string name="custom_eq_tile_phone_unsupported">当前手机系统暂不支持</string>
+    <string name="custom_eq_tile_channel_occupied">通道被系统占用</string>
+    <string name="custom_eq_tile_model_unsupported">当前型号不支持</string>
 </resources>

@@ -357,8 +357,12 @@ class BlePodMonitor @Inject constructor(
         val incomingDual = incoming as? DualApplePods
         if (existingDual == null || incomingDual == null) return incoming
 
+        // Only prefer an existing case-context frame within the same observation window.
+        // Keeping an older case-context frame past this window freezes scanResult age and
+        // causes AutoConnect's freshness check (IdleReconnectPolicy) to reject reconnects.
+        val withinPreferenceWindow = !incoming.isSignificantlyNewerThan(existing, CASE_CONTEXT_PREFERENCE_WINDOW)
         return when {
-            existingDual.hasCaseContext && !incomingDual.hasCaseContext -> existing
+            existingDual.hasCaseContext && !incomingDual.hasCaseContext && withinPreferenceWindow -> existing
             !existingDual.hasCaseContext && incomingDual.hasCaseContext -> incoming
             else -> incoming
         }
@@ -370,9 +374,22 @@ class BlePodMonitor @Inject constructor(
         return mine > theirs
     }
 
+    private fun BlePodSnapshot.isSignificantlyNewerThan(other: BlePodSnapshot, window: Duration): Boolean {
+        val mine = scanResult.observedElapsedRealtimeNanos
+        val theirs = other.scanResult.observedElapsedRealtimeNanos
+        if (mine != null && theirs != null) {
+            return (mine - theirs) > window.toNanos()
+        }
+        return Duration.between(other.seenLastAt, seenLastAt) > window
+    }
+
     companion object {
         private val TAG = logTag("Monitor", "PodMonitor")
         private val STALE_DEVICE_TIMEOUT = Duration.ofSeconds(20)
         private val STALE_EVICTION_INTERVAL = Duration.ofSeconds(10)
+        // Preserve authoritative case-context frames (lid OPEN / sealed case) across the initial
+        // 2s retry rung while still letting fresher non-case frames refresh timestamps before
+        // IdleReconnectPolicy's 5s cutoff.
+        private val CASE_CONTEXT_PREFERENCE_WINDOW = Duration.ofMillis(3_500)
     }
 }

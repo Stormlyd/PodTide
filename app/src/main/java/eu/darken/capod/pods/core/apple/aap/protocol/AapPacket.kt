@@ -104,9 +104,9 @@ sealed class AapPacket(val raw: ByteArray) {
          *  - An [Unknown] if the packet type isn't one we recognise.
          *  - The appropriate subclass otherwise.
          *
-         * Note: this assumes one frame per call — L2CAP SEQPACKET delivers
-         * complete frames per read, matching this expectation. The
-         * (unused-in-prod) [AapFramer] uses a different splitting approach.
+         * Note: this assumes one complete frame per call — L2CAP SEQPACKET delivers
+         * complete frames per read for normal packets, and [AapFrameReassembler]
+         * reassembles split 0x17 RTBuddy frames before passing them here.
          */
         fun parse(raw: ByteArray): AapPacket? {
             if (raw.size < 4) return null

@@ -1,6 +1,8 @@
 package eu.darken.capod.main.ui.widget
 
+import android.content.Context
 import android.content.Intent
+import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
@@ -8,26 +10,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.ColorFilter
 import androidx.glance.GlanceModifier
-import androidx.glance.LocalContext
 import androidx.glance.Image
 import androidx.glance.ImageProvider
+import androidx.glance.LocalSize
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
-import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.background
-import androidx.glance.unit.ColorProvider
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
+import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
+import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
+import androidx.glance.unit.ColorProvider
 import eu.darken.capod.R
 import eu.darken.capod.main.ui.MainActivity
 import eu.darken.capod.pods.core.apple.ble.isKnownBattery
@@ -36,7 +40,7 @@ import kotlin.math.roundToInt
 @Composable
 fun GlanceWidgetContent(
     state: WidgetRenderState,
-    context: android.content.Context,
+    context: Context,
 ) {
     val openApp = actionStartActivity(
         Intent(context, MainActivity::class.java).apply {
@@ -45,61 +49,275 @@ fun GlanceWidgetContent(
     )
 
     when (state) {
-        is WidgetRenderState.DualPod -> GlanceDualPod(state, GlanceModifier.clickable(openApp))
-        is WidgetRenderState.SinglePod -> GlanceSinglePod(state, GlanceModifier.clickable(openApp))
-        is WidgetRenderState.Message -> GlanceMessage(state, GlanceModifier.clickable(openApp))
-        is WidgetRenderState.Loading -> GlanceLoading(state, GlanceModifier.clickable(openApp))
+        is WidgetRenderState.DualPod -> GlanceDualPod(state, context, GlanceModifier.clickable(openApp))
+        is WidgetRenderState.SinglePod -> GlanceSinglePod(state, context, GlanceModifier.clickable(openApp))
+        is WidgetRenderState.Message -> GlanceMessage(state, context, GlanceModifier.clickable(openApp))
+        is WidgetRenderState.Loading -> GlanceLoading(state, context, GlanceModifier.clickable(openApp))
     }
 }
+
+private data class RingEntry(
+    @DrawableRes val iconRes: Int,
+    val percent: Float,
+    val charging: Boolean,
+    val inEar: Boolean,
+    val mirrorIcon: Boolean,
+    val caption: String,
+    val estimate: String? = null,
+    val isPhone: Boolean = false,
+)
 
 @Composable
 private fun GlanceDualPod(
     state: WidgetRenderState.DualPod,
+    context: Context,
     clickModifier: GlanceModifier,
 ) {
-    val iconTint = ColorFilter.tint(fixedColor(state.resolvedIconColor))
-
-    when (state.layout) {
-        BatteryLayout.WIDE -> {
-            val textStyle = TextStyle(color = fixedColor(state.resolvedTextColor), fontSize = 12.sp)
-            GlanceWidgetRoot(state.resolvedBgColor, clickModifier) {
-                Row(
-                    modifier = GlanceModifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlancePodItem(state.leftIcon, state.leftPercent, state.leftCharging, state.leftInEar, textStyle, iconTint, iconSize = 40, estimate = state.leftEstimate, estimateBelow = true, modifier = GlanceModifier.padding(end = 12.dp))
-                    GlancePodItem(state.caseIcon, state.casePercent, state.caseCharging, false, textStyle, iconTint, iconSize = 40, modifier = GlanceModifier.padding(end = 12.dp))
-                    GlancePodItem(state.rightIcon, state.rightPercent, state.rightCharging, state.rightInEar, textStyle, iconTint, iconSize = 40, estimate = state.rightEstimate, estimateBelow = true)
-                }
-                GlanceDeviceLabel(state.deviceLabel, state.theme.showDeviceLabel, state.resolvedTextColor)
-                state.phoneBattery?.let { GlancePhoneItem(it, state, compact = false) }
-            }
+    val size = LocalSize.current
+    val mirrorRight = state.rightIcon == R.drawable.popup_pro_earbud && state.rightIcon == state.leftIcon
+    val entries = buildList {
+        add(
+            RingEntry(
+                iconRes = state.leftIcon,
+                percent = state.leftPercent,
+                charging = state.leftCharging,
+                inEar = state.leftInEar,
+                mirrorIcon = false,
+                caption = context.getString(R.string.pods_left_label_short),
+                estimate = state.leftEstimate,
+            )
+        )
+        add(
+            RingEntry(
+                iconRes = state.rightIcon,
+                percent = state.rightPercent,
+                charging = state.rightCharging,
+                inEar = state.rightInEar,
+                mirrorIcon = mirrorRight,
+                caption = context.getString(R.string.pods_right_label_short),
+                estimate = state.rightEstimate,
+            )
+        )
+        add(
+            RingEntry(
+                iconRes = state.caseIcon,
+                percent = state.casePercent,
+                charging = state.caseCharging,
+                inEar = false,
+                mirrorIcon = false,
+                caption = context.getString(R.string.podtide_case_label),
+            )
+        )
+        state.phoneBattery?.let { phone ->
+            add(
+                RingEntry(
+                    iconRes = R.drawable.ic_widget_phone_24,
+                    percent = phone.percent?.let { it / 100f } ?: -1f,
+                    charging = phone.charging,
+                    inEar = false,
+                    mirrorIcon = false,
+                    caption = context.getString(R.string.widget_phone_battery_label),
+                    isPhone = true,
+                )
+            )
         }
+    }
 
-        BatteryLayout.NARROW -> {
-            val textStyle = TextStyle(color = fixedColor(state.resolvedTextColor), fontSize = 12.sp)
-            GlanceWidgetRoot(state.resolvedBgColor, clickModifier) {
-                GlancePodItem(state.leftIcon, state.leftPercent, state.leftCharging, state.leftInEar, textStyle, iconTint, estimate = state.leftEstimate)
-                GlancePodItem(state.rightIcon, state.rightPercent, state.rightCharging, state.rightInEar, textStyle, iconTint, estimate = state.rightEstimate)
-                GlancePodItem(state.caseIcon, state.casePercent, state.caseCharging, false, textStyle, iconTint)
-                GlanceDeviceLabel(state.deviceLabel, state.theme.showDeviceLabel, state.resolvedTextColor)
-                state.phoneBattery?.let { GlancePhoneItem(it, state, compact = false) }
-            }
-        }
+    val useHorizontalStrip = state.layout == BatteryLayout.WIDE ||
+        (state.layout != BatteryLayout.TINY_COLUMN && (size.width >= 200.dp || size.height < 105.dp))
 
-        BatteryLayout.TINY_COLUMN -> {
-            val textStyle = TextStyle(color = fixedColor(state.resolvedTextColor), fontSize = 12.sp)
+    when {
+        state.layout == BatteryLayout.TINY_COLUMN -> {
             GlanceWidgetRoot(
                 bgColor = state.resolvedBgColor,
                 clickModifier = clickModifier,
-                horizontalPadding = 4.dp,
-                verticalPadding = 0.dp,
+                horizontalPadding = 6.dp,
+                verticalPadding = 6.dp,
+                cornerRadius = 20.dp,
             ) {
-                GlanceTinyPodItem(state.leftIcon, state.leftPercent, textStyle, iconTint)
-                GlanceTinyPodItem(state.rightIcon, state.rightPercent, textStyle, iconTint)
-                GlanceTinyPodItem(state.caseIcon, state.casePercent, textStyle, iconTint)
-                state.phoneBattery?.let { GlancePhoneItem(it, state, compact = true) }
+                entries.forEachIndexed { idx, entry ->
+                    if (idx > 0) Spacer(GlanceModifier.height(if (entries.size > 3) 2.dp else 3.dp))
+                    GlanceCompactRingRow(entry, state, context, showCaption = false)
+                }
+            }
+        }
+
+        useHorizontalStrip -> {
+            val isUltraShort = size.height < 82.dp
+            val showHeader = state.theme.showDeviceLabel && !state.deviceLabel.isNullOrBlank() && size.height >= 120.dp
+            val ringDp = when {
+                isUltraShort -> 38.dp
+                entries.size >= 4 -> 42.dp
+                else -> 48.dp
+            }
+            GlanceWidgetRoot(
+                bgColor = state.resolvedBgColor,
+                clickModifier = clickModifier,
+                horizontalPadding = if (isUltraShort) 12.dp else 14.dp,
+                verticalPadding = if (isUltraShort) 6.dp else 10.dp,
+                cornerRadius = 24.dp,
+            ) {
+                if (showHeader) {
+                    GlanceAppleHeader(
+                        label = state.deviceLabel!!,
+                        textColor = state.resolvedTextColor,
+                        modifier = GlanceModifier.fillMaxWidth().padding(bottom = 6.dp),
+                    )
+                }
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    entries.forEach { entry ->
+                        if (isUltraShort) {
+                            GlanceInlineRingCell(
+                                entry = entry,
+                                state = state,
+                                context = context,
+                                ringDp = ringDp,
+                                modifier = GlanceModifier.defaultWeight(),
+                            )
+                        } else {
+                            GlanceStackedRingCell(
+                                entry = entry,
+                                state = state,
+                                context = context,
+                                ringDp = ringDp,
+                                showCaption = size.height >= 102.dp,
+                                showEstimate = size.height >= 140.dp,
+                                modifier = GlanceModifier.defaultWeight(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        else -> {
+            // 2x2 Apple Battery Card: header + L/R hero rings + centered Case pill (or 2x2 grid with Phone)
+            val hasPhone = entries.size >= 4
+            val subPillColor = subtlePillColor(state.resolvedBgColor, state.resolvedTextColor)
+            GlanceWidgetRoot(
+                bgColor = state.resolvedBgColor,
+                clickModifier = clickModifier,
+                horizontalPadding = 12.dp,
+                verticalPadding = 10.dp,
+                cornerRadius = 24.dp,
+            ) {
+                if (state.theme.showDeviceLabel && !state.deviceLabel.isNullOrBlank()) {
+                    GlanceAppleHeader(
+                        label = state.deviceLabel,
+                        textColor = state.resolvedTextColor,
+                        modifier = GlanceModifier.fillMaxWidth().padding(bottom = 6.dp),
+                    )
+                }
+
+                // Top Row: Left & Right earbuds
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlanceStackedRingCell(
+                        entry = entries[0],
+                        state = state,
+                        context = context,
+                        ringDp = if (hasPhone) 38.dp else 48.dp,
+                        showCaption = hasPhone,
+                        showEstimate = false,
+                        modifier = GlanceModifier.defaultWeight(),
+                    )
+                    GlanceStackedRingCell(
+                        entry = entries[1],
+                        state = state,
+                        context = context,
+                        ringDp = if (hasPhone) 38.dp else 48.dp,
+                        showCaption = hasPhone,
+                        showEstimate = false,
+                        modifier = GlanceModifier.defaultWeight(),
+                    )
+                }
+
+                Spacer(GlanceModifier.height(if (hasPhone) 5.dp else 8.dp))
+
+                if (hasPhone) {
+                    // Bottom Row: Case & Phone
+                    Row(
+                        modifier = GlanceModifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlanceStackedRingCell(
+                            entry = entries[2],
+                            state = state,
+                            context = context,
+                            ringDp = 38.dp,
+                            showCaption = true,
+                            showEstimate = false,
+                            modifier = GlanceModifier.defaultWeight(),
+                        )
+                        GlanceStackedRingCell(
+                            entry = entries[3],
+                            state = state,
+                            context = context,
+                            ringDp = 38.dp,
+                            showCaption = true,
+                            showEstimate = false,
+                            modifier = GlanceModifier.defaultWeight(),
+                        )
+                    }
+                } else {
+                    // Sleek centered Charging Case Apple capsule pill
+                    val caseEntry = entries[2]
+                    val caseBmp = AppleBatteryRingRenderer.renderRingBitmap(
+                        context = context,
+                        iconRes = caseEntry.iconRes,
+                        percent = caseEntry.percent,
+                        charging = caseEntry.charging,
+                        inEar = false,
+                        mirrorIcon = false,
+                        bgColor = state.resolvedBgColor,
+                        textColor = state.resolvedTextColor,
+                        iconColor = state.resolvedIconColor,
+                        sizePx = 112,
+                    )
+                    Row(
+                        modifier = GlanceModifier
+                            .fillMaxWidth()
+                            .cornerRadius(14.dp)
+                            .background(fixedColor(subPillColor))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Image(
+                            provider = ImageProvider(caseBmp),
+                            contentDescription = caseEntry.caption,
+                            modifier = GlanceModifier.size(28.dp),
+                        )
+                        Spacer(GlanceModifier.width(8.dp))
+                        Text(
+                            text = caseEntry.caption,
+                            style = TextStyle(
+                                color = fixedColor(mutedTextColor(state.resolvedTextColor)),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            maxLines = 1,
+                        )
+                        Spacer(GlanceModifier.width(6.dp))
+                        Text(
+                            text = formatGlancePercent(caseEntry.percent),
+                            style = TextStyle(
+                                color = fixedColor(state.resolvedTextColor),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
@@ -108,181 +326,456 @@ private fun GlanceDualPod(
 @Composable
 private fun GlanceSinglePod(
     state: WidgetRenderState.SinglePod,
+    context: Context,
     clickModifier: GlanceModifier,
 ) {
-    val iconTint = ColorFilter.tint(fixedColor(state.resolvedIconColor))
+    val size = LocalSize.current
+    val mainEntry = RingEntry(
+        iconRes = state.headsetIcon,
+        percent = state.percent,
+        charging = state.charging,
+        inEar = state.worn,
+        mirrorIcon = false,
+        caption = state.deviceLabel ?: context.getString(R.string.app_name),
+        estimate = state.estimate,
+    )
+    val phoneEntry = state.phoneBattery?.let { phone ->
+        RingEntry(
+            iconRes = R.drawable.ic_widget_phone_24,
+            percent = phone.percent?.let { it / 100f } ?: -1f,
+            charging = phone.charging,
+            inEar = false,
+            mirrorIcon = false,
+            caption = context.getString(R.string.widget_phone_battery_label),
+            isPhone = true,
+        )
+    }
 
     when (state.layout) {
-        BatteryLayout.WIDE, BatteryLayout.NARROW -> {
-            val textStyle = TextStyle(color = fixedColor(state.resolvedTextColor), fontSize = 12.sp)
-            GlanceWidgetRoot(state.resolvedBgColor, clickModifier) {
-                Row(
-                    modifier = GlanceModifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Image(
-                        provider = ImageProvider(state.batteryIcon),
-                        contentDescription = null,
-                        modifier = GlanceModifier.size(20.dp),
-                        colorFilter = iconTint,
-                    )
-                    Text(
-                        text = formatGlancePercent(state.percent) + estimateSuffix(state.estimate),
-                        style = textStyle,
-                        maxLines = 1,
-                        modifier = GlanceModifier.padding(horizontal = 8.dp),
-                    )
-                    if (state.charging) {
-                        Image(
-                            provider = ImageProvider(R.drawable.ic_baseline_power_24),
-                            contentDescription = null,
-                            modifier = GlanceModifier.size(20.dp),
-                            colorFilter = iconTint,
-                        )
-                    }
-                    if (state.worn) {
-                        Image(
-                            provider = ImageProvider(R.drawable.ic_baseline_hearing_24),
-                            contentDescription = null,
-                            modifier = GlanceModifier.size(20.dp),
-                            colorFilter = iconTint,
-                        )
-                    }
-                }
-                GlanceDeviceLabel(state.deviceLabel, state.theme.showDeviceLabel, state.resolvedTextColor)
-                state.phoneBattery?.let { GlancePhoneItem(it, state, compact = false) }
-            }
-        }
-
         BatteryLayout.TINY_COLUMN -> {
-            val textStyle = TextStyle(color = fixedColor(state.resolvedTextColor), fontSize = 12.sp)
             GlanceWidgetRoot(
                 bgColor = state.resolvedBgColor,
                 clickModifier = clickModifier,
-                horizontalPadding = 4.dp,
-                verticalPadding = 0.dp,
+                horizontalPadding = 6.dp,
+                verticalPadding = 6.dp,
+                cornerRadius = 20.dp,
             ) {
-                GlanceTinyPodItem(state.batteryIcon, state.percent, textStyle, iconTint)
-                state.phoneBattery?.let { GlancePhoneItem(it, state, compact = true) }
+                GlanceCompactRingRow(mainEntry, state, context)
+                phoneEntry?.let {
+                    Spacer(GlanceModifier.height(4.dp))
+                    GlanceCompactRingRow(it, state, context)
+                }
+            }
+        }
+
+        else -> {
+            val isWide = state.layout == BatteryLayout.WIDE || size.width >= 200.dp || size.height < 100.dp
+            GlanceWidgetRoot(
+                bgColor = state.resolvedBgColor,
+                clickModifier = clickModifier,
+                horizontalPadding = 14.dp,
+                verticalPadding = 10.dp,
+                cornerRadius = 24.dp,
+            ) {
+                if (isWide) {
+                    Row(
+                        modifier = GlanceModifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlanceInlineRingCell(
+                            entry = mainEntry,
+                            state = state,
+                            context = context,
+                            ringDp = 46.dp,
+                            modifier = GlanceModifier.defaultWeight(),
+                        )
+                        phoneEntry?.let {
+                            GlanceInlineRingCell(
+                                entry = it,
+                                state = state,
+                                context = context,
+                                ringDp = 42.dp,
+                                modifier = GlanceModifier.defaultWeight(),
+                            )
+                        }
+                    }
+                } else {
+                    if (state.theme.showDeviceLabel && !state.deviceLabel.isNullOrBlank()) {
+                        GlanceAppleHeader(
+                            label = state.deviceLabel,
+                            textColor = state.resolvedTextColor,
+                            modifier = GlanceModifier.fillMaxWidth().padding(bottom = 6.dp),
+                        )
+                    }
+                    Row(
+                        modifier = GlanceModifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlanceStackedRingCell(
+                            entry = mainEntry,
+                            state = state,
+                            context = context,
+                            ringDp = 52.dp,
+                            showCaption = false,
+                            showEstimate = state.estimate != null,
+                            modifier = GlanceModifier.defaultWeight(),
+                        )
+                        phoneEntry?.let {
+                            GlanceStackedRingCell(
+                                entry = it,
+                                state = state,
+                                context = context,
+                                ringDp = 46.dp,
+                                showCaption = true,
+                                showEstimate = false,
+                                modifier = GlanceModifier.defaultWeight(),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
+private fun GlanceStackedRingCell(
+    entry: RingEntry,
+    state: WidgetRenderState,
+    context: Context,
+    ringDp: Dp,
+    showCaption: Boolean,
+    showEstimate: Boolean,
+    modifier: GlanceModifier = GlanceModifier,
+) {
+    val bmp = AppleBatteryRingRenderer.renderRingBitmap(
+        context = context,
+        iconRes = entry.iconRes,
+        percent = entry.percent,
+        charging = entry.charging,
+        inEar = entry.inEar,
+        mirrorIcon = entry.mirrorIcon,
+        bgColor = state.resolvedBgColor,
+        textColor = state.resolvedTextColor,
+        iconColor = state.resolvedIconColor,
+        sizePx = 144,
+    )
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Image(
+            provider = ImageProvider(bmp),
+            contentDescription = entry.caption,
+            modifier = GlanceModifier.size(ringDp),
+        )
+        Spacer(GlanceModifier.height(4.dp))
+        Row(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = formatGlancePercent(entry.percent),
+                style = TextStyle(
+                    color = fixedColor(state.resolvedTextColor),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                ),
+                maxLines = 1,
+            )
+            if (entry.charging) {
+                GlanceChargingGlyph(
+                    contentDescription = if (entry.isPhone) {
+                        context.getString(R.string.widget_phone_charging_description)
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+        if (showCaption) {
+            Text(
+                text = entry.caption,
+                style = TextStyle(
+                    color = fixedColor(mutedTextColor(state.resolvedTextColor)),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                ),
+                maxLines = 1,
+            )
+        }
+        if (showEstimate && entry.estimate != null) {
+            Text(
+                text = entry.estimate,
+                style = TextStyle(
+                    color = fixedColor(mutedTextColor(state.resolvedTextColor)),
+                    fontSize = 10.sp,
+                    textAlign = TextAlign.Center,
+                ),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GlanceInlineRingCell(
+    entry: RingEntry,
+    state: WidgetRenderState,
+    context: Context,
+    ringDp: Dp,
+    modifier: GlanceModifier = GlanceModifier,
+) {
+    val bmp = AppleBatteryRingRenderer.renderRingBitmap(
+        context = context,
+        iconRes = entry.iconRes,
+        percent = entry.percent,
+        charging = entry.charging,
+        inEar = entry.inEar,
+        mirrorIcon = entry.mirrorIcon,
+        bgColor = state.resolvedBgColor,
+        textColor = state.resolvedTextColor,
+        iconColor = state.resolvedIconColor,
+        sizePx = 128,
+    )
+    Row(
+        modifier = modifier.padding(horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            provider = ImageProvider(bmp),
+            contentDescription = entry.caption,
+            modifier = GlanceModifier.size(ringDp),
+        )
+        Spacer(GlanceModifier.width(6.dp))
+        Column(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = formatGlancePercent(entry.percent),
+                    style = TextStyle(
+                        color = fixedColor(state.resolvedTextColor),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    maxLines = 1,
+                )
+                if (entry.charging) {
+                    GlanceChargingGlyph(
+                        contentDescription = if (entry.isPhone) {
+                            context.getString(R.string.widget_phone_charging_description)
+                        } else {
+                            null
+                        },
+                    )
+                }
+            }
+            Text(
+                text = entry.caption,
+                style = TextStyle(
+                    color = fixedColor(mutedTextColor(state.resolvedTextColor)),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GlanceCompactRingRow(
+    entry: RingEntry,
+    state: WidgetRenderState,
+    context: Context,
+    showCaption: Boolean = false,
+) {
+    val bmp = AppleBatteryRingRenderer.renderRingBitmap(
+        context = context,
+        iconRes = entry.iconRes,
+        percent = entry.percent,
+        charging = entry.charging,
+        inEar = entry.inEar,
+        mirrorIcon = entry.mirrorIcon,
+        bgColor = state.resolvedBgColor,
+        textColor = state.resolvedTextColor,
+        iconColor = state.resolvedIconColor,
+        sizePx = 84,
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Image(
+            provider = ImageProvider(bmp),
+            contentDescription = entry.caption,
+            modifier = GlanceModifier.size(20.dp),
+        )
+        Spacer(GlanceModifier.width(4.dp))
+        if (showCaption) {
+            Text(
+                text = entry.caption,
+                style = TextStyle(
+                    color = fixedColor(mutedTextColor(state.resolvedTextColor)),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
+            Spacer(GlanceModifier.width(4.dp))
+        }
+        Text(
+            text = formatGlancePercent(entry.percent),
+            style = TextStyle(
+                color = fixedColor(state.resolvedTextColor),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+            ),
+            maxLines = 1,
+        )
+        if (entry.charging) {
+            GlanceChargingGlyph(
+                contentDescription = if (entry.isPhone) {
+                    context.getString(R.string.widget_phone_charging_description)
+                } else {
+                    null
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun GlanceChargingGlyph(contentDescription: String?) {
+    Image(
+        provider = ImageProvider(R.drawable.ic_baseline_power_24),
+        contentDescription = contentDescription,
+        colorFilter = ColorFilter.tint(ColorProvider(Color(0xFF34C759))),
+        modifier = GlanceModifier.padding(start = 2.dp).size(11.dp),
+    )
+}
+
+@Composable
+private fun GlanceAppleHeader(
+    label: String,
+    textColor: Int,
+    modifier: GlanceModifier = GlanceModifier,
+) {
+    Text(
+        text = label,
+        style = TextStyle(
+            color = fixedColor(mutedTextColor(textColor, alpha = 0xCC)),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+        ),
+        maxLines = 1,
+        modifier = modifier,
+    )
+}
+
+@Composable
 private fun GlanceMessage(
     state: WidgetRenderState.Message,
+    context: Context,
     clickModifier: GlanceModifier,
 ) {
     val isCompact = state.layout == BatteryLayout.TINY_COLUMN
-    val fontSize = if (isCompact) 10.sp else 12.sp
-    val hPad = if (isCompact) 4.dp else 16.dp
-    val vPad = if (isCompact) 0.dp else 4.dp
-
     GlanceWidgetRoot(
         bgColor = state.resolvedBgColor,
         clickModifier = clickModifier,
-        horizontalPadding = hPad,
-        verticalPadding = vPad,
+        horizontalPadding = if (isCompact) 6.dp else 16.dp,
+        verticalPadding = if (isCompact) 6.dp else 10.dp,
+        cornerRadius = 24.dp,
     ) {
         Text(
             text = state.primaryText,
             style = TextStyle(
                 color = fixedColor(state.resolvedTextColor),
-                fontSize = fontSize,
+                fontSize = if (isCompact) 11.sp else 13.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
             ),
             modifier = GlanceModifier.fillMaxWidth(),
-            maxLines = if (isCompact) 2 else Int.MAX_VALUE,
+            maxLines = if (isCompact) 2 else 3,
         )
         if (!isCompact && state.secondaryText != null) {
+            Spacer(GlanceModifier.height(3.dp))
             Text(
                 text = state.secondaryText,
                 style = TextStyle(
-                    color = fixedColor(state.resolvedTextColor),
-                    fontSize = 12.sp,
+                    color = fixedColor(mutedTextColor(state.resolvedTextColor)),
+                    fontSize = 11.sp,
                     textAlign = TextAlign.Center,
                 ),
                 modifier = GlanceModifier.fillMaxWidth(),
-                maxLines = 4,
+                maxLines = 3,
             )
         }
-        state.phoneBattery?.let { GlancePhoneItem(it, state, compact = isCompact) }
+        state.phoneBattery?.let { phone ->
+            Spacer(GlanceModifier.height(6.dp))
+            GlanceCompactRingRow(
+                entry = RingEntry(
+                    iconRes = R.drawable.ic_widget_phone_24,
+                    percent = phone.percent?.let { it / 100f } ?: -1f,
+                    charging = phone.charging,
+                    inEar = false,
+                    mirrorIcon = false,
+                    caption = context.getString(R.string.widget_phone_battery_label),
+                    isPhone = true,
+                ),
+                state = state,
+                context = context,
+                showCaption = !isCompact,
+            )
+        }
     }
 }
 
 @Composable
 private fun GlanceLoading(
     state: WidgetRenderState.Loading,
+    context: Context,
     clickModifier: GlanceModifier,
 ) {
-    val isCompact = state.layout == BatteryLayout.TINY_COLUMN
     GlanceWidgetRoot(
         bgColor = state.resolvedBgColor,
         clickModifier = clickModifier,
-        horizontalPadding = if (isCompact) 4.dp else 16.dp,
-        verticalPadding = if (isCompact) 0.dp else 4.dp,
+        horizontalPadding = 12.dp,
+        verticalPadding = 10.dp,
+        cornerRadius = 24.dp,
     ) {
         Text(
             text = "…",
             style = TextStyle(
-                color = fixedColor(state.resolvedTextColor),
-                fontSize = if (isCompact) 10.sp else 12.sp,
+                color = fixedColor(mutedTextColor(state.resolvedTextColor)),
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
             ),
             modifier = GlanceModifier.fillMaxWidth(),
         )
-        state.phoneBattery?.let { GlancePhoneItem(it, state, compact = isCompact) }
-    }
-}
-
-@Composable
-private fun GlancePhoneItem(
-    phone: PhoneBatteryState,
-    state: WidgetRenderState,
-    compact: Boolean,
-) {
-    val context = LocalContext.current
-    val color = fixedColor(state.resolvedTextColor)
-    val tint = ColorFilter.tint(fixedColor(state.resolvedIconColor))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Image(
-            provider = ImageProvider(R.drawable.ic_widget_phone_24),
-            contentDescription = context.getString(R.string.widget_phone_battery_label),
-            modifier = GlanceModifier.size(if (compact) 14.dp else 18.dp),
-            colorFilter = tint,
-        )
-        if (!compact) {
-            Text(
-                text = context.getString(R.string.widget_phone_battery_label),
-                style = TextStyle(color = color, fontSize = 12.sp),
-                modifier = GlanceModifier.padding(start = 4.dp),
+        state.phoneBattery?.let { phone ->
+            Spacer(GlanceModifier.height(6.dp))
+            GlanceCompactRingRow(
+                entry = RingEntry(
+                    iconRes = R.drawable.ic_widget_phone_24,
+                    percent = phone.percent?.let { it / 100f } ?: -1f,
+                    charging = phone.charging,
+                    inEar = false,
+                    mirrorIcon = false,
+                    caption = context.getString(R.string.widget_phone_battery_label),
+                    isPhone = true,
+                ),
+                state = state,
+                context = context,
+                showCaption = state.layout != BatteryLayout.TINY_COLUMN,
             )
         }
-        Text(
-            text = phone.percent?.let { "$it%" } ?: "—",
-            style = TextStyle(color = color, fontSize = 12.sp),
-            modifier = GlanceModifier.padding(start = 4.dp),
-        )
-        if (phone.charging) {
-            Image(
-                provider = ImageProvider(R.drawable.ic_baseline_power_24),
-                contentDescription = context.getString(R.string.widget_phone_charging_description),
-                modifier = GlanceModifier.size(if (compact) 14.dp else 18.dp),
-                colorFilter = tint,
-            )
-        }
-    }
-    phone.percent?.let {
-        LinearProgressIndicator(
-            progress = it / 100f,
-            modifier = GlanceModifier.size(if (compact) 42.dp else 72.dp, 3.dp),
-            color = fixedColor(state.resolvedIconColor),
-            backgroundColor = fixedColor((state.resolvedTextColor and 0x00FFFFFF) or 0x40000000),
-        )
     }
 }
 
@@ -290,15 +783,16 @@ private fun GlancePhoneItem(
 private fun GlanceWidgetRoot(
     bgColor: Int,
     clickModifier: GlanceModifier,
-    horizontalPadding: Dp = 16.dp,
-    verticalPadding: Dp = 4.dp,
+    horizontalPadding: Dp = 14.dp,
+    verticalPadding: Dp = 10.dp,
+    cornerRadius: Dp = 24.dp,
     content: @Composable () -> Unit,
 ) {
     Column(
         modifier = clickModifier
             .fillMaxSize()
             .background(fixedColor(bgColor))
-            .cornerRadius(16.dp)
+            .cornerRadius(cornerRadius)
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalAlignment = Alignment.CenterVertically,
@@ -307,117 +801,15 @@ private fun GlanceWidgetRoot(
     }
 }
 
-@Composable
-private fun GlancePodItem(
-    icon: Int,
-    percent: Float,
-    charging: Boolean,
-    inEar: Boolean,
-    textStyle: TextStyle,
-    iconTint: ColorFilter,
-    iconSize: Int = 20,
-    estimate: String? = null,
-    estimateBelow: Boolean = false,
-    modifier: GlanceModifier = GlanceModifier,
-) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Image(
-                provider = ImageProvider(icon),
-                contentDescription = null,
-                modifier = GlanceModifier.size(iconSize.dp),
-                colorFilter = if (isPhotoArtwork(icon)) null else iconTint,
-            )
-            Text(
-                text = formatGlancePercent(percent) + if (estimateBelow) "" else estimateSuffix(estimate),
-                style = textStyle,
-                maxLines = 1,
-                modifier = GlanceModifier.padding(horizontal = 4.dp),
-            )
-            if (charging) {
-                Image(
-                    provider = ImageProvider(R.drawable.ic_baseline_power_24),
-                    contentDescription = null,
-                    modifier = GlanceModifier.size(20.dp),
-                    colorFilter = iconTint,
-                )
-            }
-            if (inEar) {
-                Image(
-                    provider = ImageProvider(R.drawable.ic_baseline_hearing_24),
-                    contentDescription = null,
-                    modifier = GlanceModifier.size(20.dp),
-                    colorFilter = iconTint,
-                )
-            }
-        }
-        if (estimateBelow && estimate != null) {
-            Text(
-                text = estimate,
-                style = textStyle,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
-private fun GlanceTinyPodItem(
-    icon: Int,
-    percent: Float,
-    textStyle: TextStyle,
-    iconTint: ColorFilter,
-    modifier: GlanceModifier = GlanceModifier,
-) {
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Image(
-            provider = ImageProvider(icon),
-            contentDescription = null,
-            modifier = GlanceModifier.size(14.dp),
-            colorFilter = if (isPhotoArtwork(icon)) null else iconTint,
-        )
-        Text(
-            text = formatGlancePercent(percent),
-            style = textStyle,
-            maxLines = 1,
-            modifier = GlanceModifier.padding(start = 4.dp),
-        )
-    }
-}
-
-private fun isPhotoArtwork(resId: Int): Boolean =
-    resId == R.drawable.popup_pro_earbud ||
-        resId == R.drawable.popup_pro_case ||
-        resId == R.drawable.popup_pro_hero
-
-@Composable
-private fun GlanceDeviceLabel(
-    label: String?,
-    visible: Boolean,
-    textColor: Int,
-) {
-    if (visible && label != null) {
-        Text(
-            text = label,
-            style = TextStyle(
-                color = fixedColor(textColor),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-            ),
-        )
-    }
-}
-
 private fun fixedColor(argb: Int): ColorProvider = ColorProvider(Color(argb))
 
-private fun formatGlancePercent(percent: Float): String =
-    if (isKnownBattery(percent)) "${(percent * 100).roundToInt()}%" else "—"
+private fun mutedTextColor(argb: Int, alpha: Int = 0xAA): Int =
+    (argb and 0x00FFFFFF) or (alpha shl 24)
 
-private fun estimateSuffix(estimate: String?): String = estimate?.let { " · $it" } ?: ""
+private fun subtlePillColor(bgColor: Int, textColor: Int): Int {
+    val alpha = if (AppleBatteryRingRenderer.isDarkSurface(bgColor)) 0x1E else 0x10
+    return (textColor and 0x00FFFFFF) or (alpha shl 24)
+}
+
+private fun formatGlancePercent(percent: Float): String =
+    if (isKnownBattery(percent)) "${(percent * 100f).roundToInt()}%" else "—"

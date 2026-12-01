@@ -5,11 +5,17 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import eu.darken.capod.profiles.core.AppleDeviceProfile
 import eu.darken.capod.profiles.core.DeviceProfilesRepo
 import io.kotest.matchers.shouldBe
+import io.mockk.Runs
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkConstructor
 import io.mockk.slot
 import io.mockk.verify
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -275,6 +282,50 @@ class BluetoothManager2Test : BaseTest() {
     @Test
     fun `isMatchingPodDevice accepts configured profile address without querying vendor UUIDs`() {
         BluetoothManager2.isMatchingPodDevice(deviceA, setOf(ADDRESS_A)) shouldBe true
+    }
+
+    @Test
+    fun `observed profile rebinds after onServiceDisconnected instead of freezing`() = runTest {
+        mockkConstructor(HandlerThread::class)
+        mockkConstructor(Handler::class)
+        every { anyConstructed<HandlerThread>().start() } just Runs
+        every { anyConstructed<HandlerThread>().looper } returns mockk<Looper>(relaxed = true)
+        every { anyConstructed<HandlerThread>().quitSafely() } returns true
+
+        val listeners = mutableListOf<BluetoothProfile.ServiceListener>()
+        every { btAdapter.getProfileProxy(any(), capture(listeners), BluetoothProfile.A2DP) } returns true
+        every { btAdapter.closeProfileProxy(any(), any()) } returns Unit
+        every { btAdapter.isEnabled } returns true
+
+        val manager = create(backgroundScope, TestDispatcherProvider(StandardTestDispatcher(testScheduler)))
+        val observed = mutableListOf<Set<BluetoothAddress>?>()
+        val job = backgroundScope.launch {
+            manager.audioConnectedAddresses.collect { observed.add(it) }
+        }
+        runCurrent()
+        listeners.size shouldBe 1
+
+        val proxy1 = mockk<BluetoothProfile> {
+            every { connectedDevices } returns listOf(deviceA)
+        }
+        listeners[0].onServiceConnected(BluetoothProfile.A2DP, proxy1)
+        runCurrent()
+        observed.last() shouldBe setOf(ADDRESS_A)
+
+        // Simulate Android Bluetooth stack dropping the A2DP binder while screen is off
+        listeners[0].onServiceDisconnected(BluetoothProfile.A2DP)
+        advanceTimeBy(1_001)
+        runCurrent()
+        listeners.size shouldBe 2
+
+        val proxy2 = mockk<BluetoothProfile> {
+            every { connectedDevices } returns listOf(deviceB)
+        }
+        listeners[1].onServiceConnected(BluetoothProfile.A2DP, proxy2)
+        runCurrent()
+        observed.last() shouldBe setOf(ADDRESS_B)
+
+        job.cancel()
     }
 
     class RecordingProfile : BluetoothProfile {

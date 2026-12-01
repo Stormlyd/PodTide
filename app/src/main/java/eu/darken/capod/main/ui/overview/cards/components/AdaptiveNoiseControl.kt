@@ -1,29 +1,65 @@
 package eu.darken.capod.main.ui.overview.cards.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import eu.darken.capod.R
+import eu.darken.capod.common.appleui.PodTideHaptics
+import eu.darken.capod.common.appleui.currentHapticView
+import eu.darken.capod.common.appleui.rememberSliderHapticTracker
+import eu.darken.capod.common.compose.Preview2
+import eu.darken.capod.common.compose.PreviewWrapper
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Stepless Adaptive Audio bias, matching the continuous control Apple added to the system
- * listening-mode UI. 0 favours transparency/off, 100 favours maximum noise reduction.
+ * Apple iOS 18-inspired Customized Adaptive Audio control.
+ *
+ * Orientation matches iOS native Settings -> AirPods -> Adaptive Audio:
+ * - Left  (fraction 0.0) = Less Noise  -> ANC strength level 100 (wire 0x64)
+ * - Center (fraction 0.5) = Default     -> ANC strength level 50  (wire 0x32)
+ * - Right (fraction 1.0) = More Noise  -> ANC strength level 0   (wire 0x00)
  */
 @Composable
 fun AdaptiveNoiseControl(
@@ -31,36 +67,329 @@ fun AdaptiveNoiseControl(
     enabled: Boolean,
     onLevelChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    showHeader: Boolean = true,
+    showDescription: Boolean = true,
 ) {
-    var draft by remember(level) { mutableIntStateOf(level.coerceIn(0, 100)) }
-    Column(modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = stringResource(R.string.adaptive_noise_strength_label),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
+    val coercedLevel = level.coerceIn(0, 100)
+    var draftLevel by remember(coercedLevel) { mutableIntStateOf(coercedLevel) }
+    var isDragging by remember { mutableStateOf(false) }
+    var trackWidthPx by remember { mutableFloatStateOf(1f) }
+    val hapticView = currentHapticView()
+    val sliderHaptics = rememberSliderHapticTracker(
+        initialValue = coercedLevel,
+        tickStep = 2,
+        anchors = setOf(0, 50, 100),
+    )
+
+    val density = LocalDensity.current
+    val thumbRadiusPx = with(density) { 13.dp.toPx() }
+
+    // Left = 100 (Less Noise), Center = 50 (Default), Right = 0 (More Noise)
+    val targetFraction = adaptiveLevelToSliderFraction(draftLevel)
+    val animatedFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = if (isDragging) {
+            spring(stiffness = Spring.StiffnessHigh, dampingRatio = Spring.DampingRatioNoBouncy)
+        } else {
+            spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f)
+        },
+        label = "adaptiveSliderFraction",
+    )
+    val thumbScale by animateFloatAsState(
+        targetValue = if (isDragging) 1.10f else 1.0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium, dampingRatio = 0.72f),
+        label = "adaptiveThumbScale",
+    )
+
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accent = MaterialTheme.colorScheme.primary
+    val trackColor = if (isDark) Color(0xFF38383A) else Color(0xFFE5E5EA)
+    val tickColor = if (isDark) Color(0xFF636366) else Color(0xFFC7C7CC)
+    val thumbBorder = if (isDark) Color(0x33FFFFFF) else Color(0x1F000000)
+    val thumbShadow = if (isDark) Color(0x66000000) else Color(0x24000000)
+
+    val stateLabel = when {
+        draftLevel >= 55 -> stringResource(R.string.adaptive_noise_state_less_noise)
+        draftLevel <= 45 -> stringResource(R.string.adaptive_noise_state_more_noise)
+        else -> stringResource(R.string.adaptive_noise_state_default)
+    }
+
+    fun updateFromX(xPx: Float, commit: Boolean) {
+        val usableWidth = (trackWidthPx - thumbRadiusPx * 2f).coerceAtLeast(1f)
+        val rawFraction = ((xPx - thumbRadiusPx) / usableWidth).coerceIn(0f, 1f)
+        val snappedLevel = snapAdaptiveLevel(sliderFractionToAdaptiveLevel(rawFraction))
+        sliderHaptics.onValueChanged(hapticView, snappedLevel)
+        draftLevel = snappedLevel
+        if (commit) onLevelChange(snappedLevel)
+    }
+
+    fun selectPreset(presetLevel: Int) {
+        if (!enabled) return
+        draftLevel = presetLevel
+        sliderHaptics.sync(presetLevel)
+        PodTideHaptics.sliderDetent(hapticView)
+        onLevelChange(presetLevel)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (enabled) Modifier else Modifier.alpha(0.48f))
+            .semantics { stateDescription = stateLabel },
+    ) {
+        if (showHeader) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.adaptive_noise_strength_label),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(100.dp))
+                        .background(
+                            if (draftLevel in 46..54) {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            } else {
+                                accent.copy(alpha = 0.14f)
+                            }
+                        )
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = stateLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = if (draftLevel in 46..54) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            accent
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        // Apple-style center-detented track + elevated white thumb
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                .pointerInput(enabled) {
+                    if (!enabled) return@pointerInput
+                    detectTapGestures { offset ->
+                        updateFromX(offset.x, commit = true)
+                    }
+                }
+                .pointerInput(enabled) {
+                    if (!enabled) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            isDragging = true
+                            updateFromX(offset.x, commit = false)
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            onLevelChange(draftLevel)
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            draftLevel = coercedLevel
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            updateFromX(change.position.x, commit = false)
+                        },
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxWidth().height(36.dp)) {
+                val centerY = size.height / 2f
+                val trackHeight = 6.dp.toPx()
+                val startX = thumbRadiusPx
+                val endX = (size.width - thumbRadiusPx).coerceAtLeast(startX + 1f)
+                val usableWidth = endX - startX
+                val centerX = startX + usableWidth * 0.5f
+                val thumbX = startX + usableWidth * animatedFraction
+
+                // Subtle endpoint & center ticks (Apple iOS 18 style)
+                val endTickHalf = 5.dp.toPx()
+                val centerTickHalf = 8.dp.toPx()
+                val tickStroke = 1.5.dp.toPx()
+                drawLine(
+                    color = tickColor,
+                    start = Offset(startX, centerY - endTickHalf),
+                    end = Offset(startX, centerY + endTickHalf),
+                    strokeWidth = tickStroke,
+                )
+                drawLine(
+                    color = tickColor,
+                    start = Offset(endX, centerY - endTickHalf),
+                    end = Offset(endX, centerY + endTickHalf),
+                    strokeWidth = tickStroke,
+                )
+
+                // Full background pill track
+                drawRoundRect(
+                    color = trackColor,
+                    topLeft = Offset(startX, centerY - trackHeight / 2f),
+                    size = Size(usableWidth, trackHeight),
+                    cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f),
+                )
+
+                // Active tint emanates from center Default mark toward thumb
+                val activeStart = minOf(centerX, thumbX)
+                val activeWidth = abs(thumbX - centerX)
+                if (activeWidth > 0.5f) {
+                    drawRoundRect(
+                        color = accent,
+                        topLeft = Offset(activeStart, centerY - trackHeight / 2f),
+                        size = Size(activeWidth, trackHeight),
+                        cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f),
+                    )
+                }
+
+                // Crisp center detent notch on top of track
+                drawLine(
+                    color = if (draftLevel in 46..54) accent else tickColor,
+                    start = Offset(centerX, centerY - centerTickHalf),
+                    end = Offset(centerX, centerY + centerTickHalf),
+                    strokeWidth = 2.dp.toPx(),
+                )
+
+                // Soft shadow under elevated pure-white circular thumb
+                val radius = thumbRadiusPx * thumbScale
+                drawCircle(
+                    color = thumbShadow,
+                    radius = radius + 1.5.dp.toPx(),
+                    center = Offset(thumbX, centerY + 1.5.dp.toPx()),
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = radius,
+                    center = Offset(thumbX, centerY),
+                )
+                drawCircle(
+                    color = thumbBorder,
+                    radius = radius,
+                    center = Offset(thumbX, centerY),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.75.dp.toPx()),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        // Three Apple iOS 18 anchor labels — tappable for effortless one-tap positioning
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AnchorLabel(
+                text = stringResource(R.string.adaptive_noise_anchor_less_noise),
+                highlighted = draftLevel >= 55,
+                enabled = enabled,
+                onClick = { selectPreset(100) },
             )
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = "${draft}%",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
+            AnchorLabel(
+                text = stringResource(R.string.adaptive_noise_anchor_default),
+                highlighted = draftLevel in 46..54,
+                enabled = enabled,
+                onClick = { selectPreset(50) },
+            )
+            AnchorLabel(
+                text = stringResource(R.string.adaptive_noise_anchor_more_noise),
+                highlighted = draftLevel <= 45,
+                enabled = enabled,
+                onClick = { selectPreset(0) },
             )
         }
-        Slider(
-            value = draft.toFloat(),
-            onValueChange = { draft = it.roundToInt() },
-            onValueChangeFinished = { onLevelChange(draft) },
-            valueRange = 0f..100f,
-            steps = 99,
-            enabled = enabled,
-        )
-        Text(
-            text = stringResource(R.string.adaptive_noise_strength_description),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(4.dp))
+
+        if (showDescription) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.adaptive_noise_strength_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
+}
+
+@Composable
+private fun AnchorLabel(
+    text: String,
+    highlighted: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(
+                enabled = enabled,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+    )
+}
+
+/** Maps ANC strength level (100 = Less Noise, 50 = Default, 0 = More Noise) to slider position (0f..1f). */
+internal fun adaptiveLevelToSliderFraction(level: Int): Float =
+    ((100 - level.coerceIn(0, 100)) / 100f).coerceIn(0f, 1f)
+
+/** Maps slider position (0f = Less Noise, 0.5f = Default, 1f = More Noise) to ANC strength level (100..0). */
+internal fun sliderFractionToAdaptiveLevel(fraction: Float): Int =
+    ((1f - fraction.coerceIn(0f, 1f)) * 100f).roundToInt().coerceIn(0, 100)
+
+/** Soft magnetic detent around center Default (50) and endpoints (0, 100) for Apple-like precision. */
+internal fun snapAdaptiveLevel(rawLevel: Int): Int = when {
+    rawLevel in 47..53 -> 50
+    rawLevel >= 98 -> 100
+    rawLevel <= 2 -> 0
+    else -> rawLevel.coerceIn(0, 100)
+}
+
+private fun detentOf(level: Int): Int = when (level) {
+    100 -> -1
+    50 -> 1
+    0 -> 2
+    else -> 0
+}
+
+@Preview2
+@Composable
+private fun AdaptiveNoiseControlDefaultPreview() = PreviewWrapper {
+    AdaptiveNoiseControl(
+        level = 50,
+        enabled = true,
+        onLevelChange = {},
+        modifier = Modifier.padding(16.dp),
+    )
+}
+
+@Preview2
+@Composable
+private fun AdaptiveNoiseControlLessNoisePreview() = PreviewWrapper {
+    AdaptiveNoiseControl(
+        level = 85,
+        enabled = true,
+        onLevelChange = {},
+        modifier = Modifier.padding(16.dp),
+    )
 }

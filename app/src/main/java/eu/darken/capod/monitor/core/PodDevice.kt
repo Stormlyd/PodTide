@@ -8,6 +8,8 @@ import eu.darken.capod.common.bluetooth.BluetoothAddress
 import eu.darken.capod.monitor.core.cache.CachedDeviceState
 import eu.darken.capod.pods.core.apple.PodModel
 import eu.darken.capod.pods.core.apple.artwork
+import eu.darken.capod.pods.core.apple.aap.AapDiagnosticSnapshot
+import eu.darken.capod.pods.core.apple.aap.AapFailureReason
 import eu.darken.capod.pods.core.apple.aap.AapPodState
 import eu.darken.capod.pods.core.apple.aap.protocol.AapDeviceInfo
 import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
@@ -68,6 +70,8 @@ data class PodDevice(
     val batteryEstimateEnabled: Boolean = true,
     /** True when the profile's BR/EDR address is in the system's connected Bluetooth devices. */
     val isSystemConnected: Boolean = false,
+    /** Latest AAP L2CAP transport diagnostic snapshot for this device's BR/EDR address, if any. */
+    internal val aapDiagnostic: AapDiagnosticSnapshot? = null,
 ) {
     /**
      * A profile's model is never null — it defaults to [PodModel.UNKNOWN] — so a profile that never
@@ -109,6 +113,7 @@ data class PodDevice(
     val hasAdaptiveAudioNoise: Boolean get() = model.features.hasAdaptiveAudioNoise
     val hasDualMicrophone: Boolean get() = ble is HasDualMicrophone
     val hasDynamicEndOfCharge: Boolean get() = model.features.hasDynamicEndOfCharge
+    val hasHeadTracking: Boolean get() = model.features.hasHeadTracking
 
     // Signal / timing
     val seenLastAt: Instant?
@@ -423,6 +428,39 @@ data class PodDevice(
 
     val isAapReady: Boolean get() = aap?.connectionState == AapPodState.ConnectionState.READY
 
+    /** Latest transport failure reason while AAP is not READY; [AapFailureReason.NONE] once READY. */
+    val aapFailureReason: AapFailureReason
+        get() = if (isAapReady) AapFailureReason.NONE else (aapDiagnostic?.failureReason ?: AapFailureReason.NONE)
+
+    /** True when background AAP auto-reconnect has tripped its circuit breaker for this session. */
+    val isAapCircuitBroken: Boolean
+        get() = !isAapReady && (aapDiagnostic?.circuitBroken == true)
+
+    /** Firmware-level determination for Custom EQ (`0x63`). */
+    val customEqFirmwareSupport: AapDeviceInfo.CustomEqFirmwareSupport
+        get() = when {
+            customEq != null -> AapDeviceInfo.CustomEqFirmwareSupport.SUPPORTED
+            deviceInfo != null -> deviceInfo!!.evaluateCustomEqFirmwareSupport(hasReceivedCustomEqReport = false)
+            else -> AapDeviceInfo.CustomEqFirmwareSupport.UNKNOWN
+        }
+
+    /** Layered Custom EQ availability combining model, phone transport, and earbud firmware. */
+    val customEqSupport: CustomEqSupport
+        get() = when {
+            !model.features.hasCustomEq -> CustomEqSupport.MODEL_UNSUPPORTED
+            isAapReady -> when {
+                customEq != null -> CustomEqSupport.SUPPORTED
+                customEqFirmwareSupport == AapDeviceInfo.CustomEqFirmwareSupport.UNSUPPORTED_OLD_FIRMWARE ->
+                    CustomEqSupport.OLD_FIRMWARE
+                else -> CustomEqSupport.SUPPORTED
+            }
+            aapFailureReason.isPhoneStackUnsupported -> CustomEqSupport.PHONE_STACK_UNSUPPORTED
+            aapFailureReason.isChannelContention -> CustomEqSupport.CHANNEL_OCCUPIED
+            customEqFirmwareSupport == AapDeviceInfo.CustomEqFirmwareSupport.UNSUPPORTED_OLD_FIRMWARE ->
+                CustomEqSupport.OLD_FIRMWARE
+            else -> CustomEqSupport.AWAITING_AAP
+        }
+
     /**
      * Where the advanced-control (AAP) channel currently stands. Kept separate from [isLive] so the
      * UI can say "connected, channel not ready yet" instead of claiming the pods are offline — or
@@ -482,3 +520,24 @@ data class ConnectionState(
     val isAapConnected: Boolean,
     val rssiQuality: Float,
 )
+
+/** High-level availability classification for the 3-band Custom EQ feature. */
+enum class CustomEqSupport {
+    /** Ready for user edits and apply attempts. */
+    SUPPORTED,
+
+    /** Hardware model does not support Custom EQ. */
+    MODEL_UNSUPPORTED,
+
+    /** Phone Bluetooth stack cannot establish the AAP control channel. */
+    PHONE_STACK_UNSUPPORTED,
+
+    /** Phone system earbud manager is occupying the AAP control channel. */
+    CHANNEL_OCCUPIED,
+
+    /** Earbud firmware is an older build that ignores Custom EQ writes. */
+    OLD_FIRMWARE,
+
+    /** Capable model, waiting for the AAP control channel to connect. */
+    AWAITING_AAP,
+}

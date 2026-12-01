@@ -17,6 +17,7 @@ import eu.darken.capod.monitor.core.cache.DeviceStateCache
 import eu.darken.capod.monitor.core.cache.toCachedState
 import eu.darken.capod.pods.core.apple.PodModel
 import eu.darken.capod.pods.core.apple.aap.AapConnectionManager
+import eu.darken.capod.pods.core.apple.aap.AapDiagnosticSnapshot
 import eu.darken.capod.pods.core.apple.ble.devices.ApplePods
 import eu.darken.capod.pods.core.apple.aap.AapPodState
 import eu.darken.capod.profiles.core.AppleDeviceProfile
@@ -28,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import javax.inject.Inject
@@ -56,12 +58,16 @@ class DeviceMonitor @Inject constructor(
         aapLifecycleManager.start()
     }
 
+    private val aapDiagnosticsFlow: Flow<Map<BluetoothAddress, AapDiagnosticSnapshot>> =
+        runCatching { aapManager.diagnostics }.getOrElse { flowOf(emptyMap()) }
+
     private val liveState: Flow<LiveMergeState> = combine(
         blePodMonitor.devices,
         aapManager.allStates,
+        aapDiagnosticsFlow,
         bluetoothManager.connectedDevices.onStart { emit(emptyList()) },
         profilesRepo.profiles,
-    ) { pods, aapStates, connectedBtDevices, profiles ->
+    ) { pods, aapStates, aapDiagnostics, connectedBtDevices, profiles ->
         val profilesById = profiles.associateBy { it.id }
         val connectedAddresses = connectedBtDevices.mapTo(mutableSetOf()) { it.address }
 
@@ -82,6 +88,7 @@ class DeviceMonitor @Inject constructor(
                 reactions = profile.toReactionConfig(),
                 batteryEstimateEnabled = (profile as? AppleDeviceProfile)?.batteryEstimateEnabled ?: true,
                 isSystemConnected = profile?.address in connectedAddresses,
+                aapDiagnostic = aapDiagnostics.forProfile(profile),
             )
         }
 
@@ -89,6 +96,7 @@ class DeviceMonitor @Inject constructor(
             liveDevices = liveDevices,
             profiles = profiles,
             aapStates = aapStates,
+            aapDiagnostics = aapDiagnostics,
             connectedAddresses = connectedAddresses,
         )
     }.onEach { liveState ->
@@ -120,6 +128,7 @@ class DeviceMonitor @Inject constructor(
                 reactions = profile.toReactionConfig(),
                 batteryEstimateEnabled = (profile as? AppleDeviceProfile)?.batteryEstimateEnabled ?: true,
                 isSystemConnected = profile.address in state.connectedAddresses,
+                aapDiagnostic = state.aapDiagnostics.forProfile(profile),
             )
         }
     }
@@ -133,6 +142,7 @@ class DeviceMonitor @Inject constructor(
         }
         val profiles = liveState.profiles
         val aapStates = liveState.aapStates
+        val aapDiagnostics = liveState.aapDiagnostics
         val connectedAddresses = liveState.connectedAddresses
 
         // Collapse live duplicates sharing an identity-backed profile — e.g. when the legacy
@@ -192,6 +202,7 @@ class DeviceMonitor @Inject constructor(
                     reactions = profile.toReactionConfig(),
                     batteryEstimateEnabled = (profile as? AppleDeviceProfile)?.batteryEstimateEnabled ?: true,
                     isSystemConnected = profile.address in connectedAddresses,
+                    aapDiagnostic = aapDiagnostics.forProfile(profile),
                 )
             }
 
@@ -245,6 +256,7 @@ class DeviceMonitor @Inject constructor(
         val liveDevices: List<PodDevice>,
         val profiles: List<DeviceProfile>,
         val aapStates: Map<BluetoothAddress, AapPodState>,
+        val aapDiagnostics: Map<BluetoothAddress, AapDiagnosticSnapshot>,
         val connectedAddresses: Set<BluetoothAddress>,
     )
 
@@ -264,6 +276,7 @@ class DeviceMonitor @Inject constructor(
         }
         val cached = deviceStateCache.load(profileId)
         val aap = aapManager.allStates.value.forProfile(profile)
+        val aapDiag = runCatching { aapManager.diagnostics.value }.getOrDefault(emptyMap()).forProfile(profile)
 
         log(TAG) {
             "Synthesizing device for profile $profileId (cached=${cached != null}, aap=${aap != null})"
@@ -279,9 +292,10 @@ class DeviceMonitor @Inject constructor(
             profileKeyState = profile.toBleKeyState(),
             profileLearnedAllowOffEnabled = (profile as? AppleDeviceProfile)?.learnedAllowOffEnabled,
             profileLastRequestedListeningModeCycleMask = (profile as? AppleDeviceProfile)?.lastRequestedListeningModeCycleMask,
-                profileAdaptiveNoiseLevel = (profile as? AppleDeviceProfile)?.learnedAdaptiveNoiseLevel,
+            profileAdaptiveNoiseLevel = (profile as? AppleDeviceProfile)?.learnedAdaptiveNoiseLevel,
             reactions = profile.toReactionConfig(),
             batteryEstimateEnabled = (profile as? AppleDeviceProfile)?.batteryEstimateEnabled ?: true,
+            aapDiagnostic = aapDiag,
         )
     }
 
@@ -290,7 +304,7 @@ class DeviceMonitor @Inject constructor(
      * AAP is keyed by the bonded BR/EDR address, which lives on [DeviceProfile.address].
      * Used by both the live and cached-only branches of [devices] so they cannot drift apart.
      */
-    private fun Map<BluetoothAddress, AapPodState>.forProfile(profile: DeviceProfile?): AapPodState? =
+    private fun <T> Map<BluetoothAddress, T>.forProfile(profile: DeviceProfile?): T? =
         profile?.address?.let { this[it] }
 
     /**

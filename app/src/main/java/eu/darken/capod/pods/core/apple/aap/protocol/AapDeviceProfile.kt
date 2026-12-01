@@ -13,6 +13,9 @@ import kotlin.reflect.KClass
  */
 interface AapDeviceProfile {
 
+    /** Whether this model supports Allow Off Option (setting 0x34) to unlock ANC OFF mode. */
+    val supportsAllowOffOption: Boolean get() = false
+
     /**
      * Decode a single message into a setting update.
      * Returns null if the message is not a recognized setting.
@@ -51,10 +54,10 @@ interface AapDeviceProfile {
 
     /**
      * Encode the extended init packet (0x4D).
-     * Enables advanced features (Adaptive Transparency, Conversational Awareness during playback)
-     * on H2+ devices; silently ignored by older models.
+     * Sent only for H2+ advanced feature models; returns null for older / non-ANC models
+     * (AirPods Gen 1/2/3/4 standard, Max 1) so older firmware isn't disturbed.
      */
-    fun encodeInitExt(): ByteArray
+    fun encodeInitExt(): ByteArray?
 
     /**
      * Encode the EQ / country-code unlock packet (0x29).

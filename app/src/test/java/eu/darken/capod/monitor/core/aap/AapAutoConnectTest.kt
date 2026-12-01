@@ -5,7 +5,9 @@ import eu.darken.capod.common.bluetooth.BluetoothDevice2
 import eu.darken.capod.common.bluetooth.BluetoothManager2
 import eu.darken.capod.pods.core.apple.PodModel
 import eu.darken.capod.pods.core.apple.aap.AapConnectionManager
+import eu.darken.capod.pods.core.apple.aap.AapDiagnosticSnapshot
 import eu.darken.capod.pods.core.apple.aap.AapDisconnectEvent
+import eu.darken.capod.pods.core.apple.aap.AapFailureReason
 import eu.darken.capod.pods.core.apple.aap.AapPodState
 import eu.darken.capod.pods.core.apple.aap.protocol.AapDeviceInfo
 import eu.darken.capod.profiles.core.AppleDeviceProfile
@@ -45,9 +47,12 @@ class AapAutoConnectTest : BaseTest() {
 
     private lateinit var profilesFlow: MutableStateFlow<List<DeviceProfile>>
     private lateinit var connectedDevicesFlow: MutableStateFlow<List<BluetoothDevice2>>
+    private lateinit var audioConnectedFlow: MutableStateFlow<Set<String>?>
     private lateinit var bondedDevicesFlow: MutableStateFlow<Set<BluetoothDevice2>>
     private lateinit var disconnectEventsFlow: MutableSharedFlow<AapDisconnectEvent>
     private lateinit var allStatesFlow: MutableStateFlow<Map<String, AapPodState>>
+    private lateinit var diagnosticsFlow: MutableStateFlow<Map<String, AapDiagnosticSnapshot>>
+    private lateinit var retryRequestsFlow: MutableSharedFlow<String>
 
     private val testAddress = "AA:BB:CC:DD:EE:FF"
     private val otherAddress = "11:22:33:44:55:66"
@@ -76,13 +81,18 @@ class AapAutoConnectTest : BaseTest() {
     fun setup() {
         profilesFlow = MutableStateFlow(emptyList())
         connectedDevicesFlow = MutableStateFlow(emptyList())
+        audioConnectedFlow = MutableStateFlow(setOf(testAddress, otherAddress))
         bondedDevicesFlow = MutableStateFlow(setOf(testBondedDevice))
         disconnectEventsFlow = MutableSharedFlow(extraBufferCapacity = 16)
         allStatesFlow = MutableStateFlow(emptyMap())
+        diagnosticsFlow = MutableStateFlow(emptyMap())
+        retryRequestsFlow = MutableSharedFlow(extraBufferCapacity = 16)
 
         aapManager = mockk(relaxed = true) {
             every { allStates } returns allStatesFlow
             every { disconnectEvents } returns disconnectEventsFlow
+            every { diagnostics } returns diagnosticsFlow
+            every { retryRequests } returns retryRequestsFlow
         }
 
         profilesRepo = mockk(relaxUnitFun = true) {
@@ -92,17 +102,19 @@ class AapAutoConnectTest : BaseTest() {
         bluetoothManager = mockk {
             every { bondedDevices() } returns bondedDevicesFlow
             every { connectedDevices } returns connectedDevicesFlow
+            every { audioConnectedAddresses } returns audioConnectedFlow
         }
     }
 
-    private fun createAutoConnect() = AapAutoConnect(
+    private fun createAutoConnect(audioSettlingGraceMs: Long = 0L) = AapAutoConnect(
         aapManager = aapManager,
         profilesRepo = profilesRepo,
         bluetoothManager = bluetoothManager,
+        audioSettlingGraceMs = audioSettlingGraceMs,
     )
 
-    private fun TestScope.startMonitor(): Job {
-        val job = launch { createAutoConnect().monitor().collect { } }
+    private fun TestScope.startMonitor(audioSettlingGraceMs: Long = 0L): Job {
+        val job = launch { createAutoConnect(audioSettlingGraceMs).monitor().collect { } }
         runCurrent()
         return job
     }
@@ -208,18 +220,18 @@ class AapAutoConnectTest : BaseTest() {
             connectedDevicesFlow.value = listOf(testBondedDevice)
             val job = startMonitor()
 
-            // Round 1 at t=0, then the gentle 2s/5s ladder keeps cycling.
-            advanceTimeBy(50_000)
+            // Round 1 at t=0, then bounded 2s -> 6s -> 15s ladder (~23s total for 4 attempts), then 60s steady-state.
+            advanceTimeBy(30_000)
             runCurrent()
             val attemptsBefore = attempts
-            (attemptsBefore > 3) shouldBe true
+            attemptsBefore shouldBe 4
 
-            // Nothing external changed: the loop must still be alive and able to recover.
+            // Nothing external changed: after the 60s steady-state cooldown the loop is still alive.
             coEvery { aapManager.connect(any(), any(), any()) } coAnswers {
                 attempts++
                 allStatesFlow.value = aapState(AapPodState.ConnectionState.CONNECTING)
             }
-            advanceTimeBy(60_000)
+            advanceTimeBy(65_000)
             runCurrent()
             (attempts > attemptsBefore) shouldBe true
 
@@ -231,6 +243,73 @@ class AapAutoConnectTest : BaseTest() {
             advanceTimeBy(300_000)
             runCurrent()
             attempts shouldBe attemptsAtReady
+            job.cancel()
+        }
+
+        @Test
+        fun `circuit breaks after 3 failures when phone Bluetooth stack does not support ERTM Basic Mode`() = runTest(testDispatcher) {
+            var attempts = 0
+            coEvery { aapManager.connect(any(), any(), any()) } coAnswers {
+                attempts++
+                diagnosticsFlow.value = mapOf(
+                    testAddress to AapDiagnosticSnapshot(
+                        address = testAddress,
+                        failureReason = AapFailureReason.STACK_ERTM_UNSUPPORTED,
+                        consecutiveFailures = attempts,
+                    )
+                )
+                throw RuntimeException("L2CAP ERTM refused")
+            }
+
+            profilesFlow.value = listOf(testProfile)
+            connectedDevicesFlow.value = listOf(testBondedDevice)
+            val job = startMonitor()
+
+            // Initial attempt + 2s + 6s => 3 attempts total, then circuit breaker stops background retries.
+            advanceTimeBy(600_000)
+            runCurrent()
+            attempts shouldBe AapAutoConnect.MAX_STACK_UNSUPPORTED_ATTEMPTS
+
+            // Manual user retry clears the circuit breaker immediately.
+            coEvery { aapManager.connect(any(), any(), any()) } coAnswers {
+                attempts++
+                allStatesFlow.value = aapState(AapPodState.ConnectionState.READY)
+            }
+            retryRequestsFlow.emit(testAddress)
+            runCurrent()
+            attempts shouldBe AapAutoConnect.MAX_STACK_UNSUPPORTED_ATTEMPTS + 1
+            job.cancel()
+        }
+
+        @Test
+        fun `backs off 60s and caps at 2 rounds on OEM channel contention`() = runTest(testDispatcher) {
+            var attempts = 0
+            coEvery { aapManager.connect(any(), any(), any()) } coAnswers {
+                attempts++
+                diagnosticsFlow.value = mapOf(
+                    testAddress to AapDiagnosticSnapshot(
+                        address = testAddress,
+                        failureReason = AapFailureReason.CHANNEL_CONTENTION,
+                        consecutiveFailures = attempts,
+                    )
+                )
+                throw RuntimeException("Channel in use by system")
+            }
+
+            profilesFlow.value = listOf(testProfile)
+            connectedDevicesFlow.value = listOf(testBondedDevice)
+            val job = startMonitor()
+            attempts shouldBe 1
+
+            // Must NOT hammer at 2s/6s/15s — still 1 attempt after 50s.
+            advanceTimeBy(50_000)
+            runCurrent()
+            attempts shouldBe 1
+
+            // At 60s, performs 2nd round then stops to avoid kicking system audio.
+            advanceTimeBy(600_000)
+            runCurrent()
+            attempts shouldBe AapAutoConnect.MAX_CONTENTION_ROUNDS
             job.cancel()
         }
 
@@ -476,6 +555,70 @@ class AapAutoConnectTest : BaseTest() {
 
             coVerify(exactly = 0) { profilesRepo.updateProfile(ofType<AppleDeviceProfile>()) }
             coVerify(exactly = 0) { aapManager.disconnect(testAddress) }
+            job.cancel()
+        }
+    }
+
+    @Nested
+    inner class AudioFirstPriority {
+
+        @Test
+        fun `waits for audio settling grace before opening AAP L2CAP`() = runTest(testDispatcher) {
+            profilesFlow.value = listOf(testProfile)
+            connectedDevicesFlow.value = listOf(testBondedDevice)
+            audioConnectedFlow.value = setOf(testAddress)
+
+            val job = startMonitor(audioSettlingGraceMs = AapAutoConnect.AUDIO_SETTLING_GRACE_MS)
+
+            coVerify(exactly = 0) { aapManager.connect(any(), any(), any()) }
+            advanceTimeBy(AapAutoConnect.AUDIO_SETTLING_GRACE_MS - 1)
+            runCurrent()
+            coVerify(exactly = 0) { aapManager.connect(any(), any(), any()) }
+
+            advanceTimeBy(1)
+            runCurrent()
+            coVerify(exactly = 1) { aapManager.connect(testAddress, any(), PodModel.AIRPODS_PRO3) }
+            job.cancel()
+        }
+
+        @Test
+        fun `defers AAP while only HFP is connected and proceeds once A2DP settles`() = runTest(testDispatcher) {
+            profilesFlow.value = listOf(testProfile)
+            connectedDevicesFlow.value = listOf(testBondedDevice)
+            audioConnectedFlow.value = emptySet() // HFP connected, A2DP still establishing
+
+            val job = startMonitor(audioSettlingGraceMs = AapAutoConnect.AUDIO_SETTLING_GRACE_MS)
+
+            advanceTimeBy(1_000)
+            runCurrent()
+            coVerify(exactly = 0) { aapManager.connect(any(), any(), any()) }
+
+            // A2DP finishes establishing -> waits audioSettlingGraceMs then connects AAP
+            audioConnectedFlow.value = setOf(testAddress)
+            runCurrent()
+            coVerify(exactly = 0) { aapManager.connect(any(), any(), any()) }
+
+            advanceTimeBy(AapAutoConnect.AUDIO_SETTLING_GRACE_MS)
+            runCurrent()
+            coVerify(exactly = 1) { aapManager.connect(testAddress, any(), PodModel.AIRPODS_PRO3) }
+            job.cancel()
+        }
+
+        @Test
+        fun `proceeds after HFP-only grace when A2DP never connects`() = runTest(testDispatcher) {
+            profilesFlow.value = listOf(testProfile)
+            connectedDevicesFlow.value = listOf(testBondedDevice)
+            audioConnectedFlow.value = emptySet()
+
+            val job = startMonitor(audioSettlingGraceMs = AapAutoConnect.AUDIO_SETTLING_GRACE_MS)
+
+            advanceTimeBy(AapAutoConnect.HFP_ONLY_GRACE_MS - 1)
+            runCurrent()
+            coVerify(exactly = 0) { aapManager.connect(any(), any(), any()) }
+
+            advanceTimeBy(1)
+            runCurrent()
+            coVerify(exactly = 1) { aapManager.connect(testAddress, any(), PodModel.AIRPODS_PRO3) }
             job.cancel()
         }
     }

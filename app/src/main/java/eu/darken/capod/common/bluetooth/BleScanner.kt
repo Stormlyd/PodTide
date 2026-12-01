@@ -163,6 +163,8 @@ class BleScanner @Inject constructor(
                 }
                 ScannerMode.BALANCED -> {
                     setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+                    // Match v0.4.2 steady background profile to avoid excessive AP wakeups and
+                    // OEM background freezing (e.g. ColorOS cgroup freeze) while still detecting lid opens.
                     setMatchMode(ScanSettings.MATCH_MODE_STICKY)
                     setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
                 }

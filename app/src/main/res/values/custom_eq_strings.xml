@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="custom_eq_title">Three-band equalizer · Experimental</string>
-    <string name="custom_eq_description">For testing with AirPods Pro 3. Edit the draft, then tap Apply. Wait for a matching device report to confirm changes.</string>
+    <string name="custom_eq_description">Adjust Low, Mid, and High bands, then tap Apply. Works on compatible AirPods models with newer earbud firmware.</string>
     <string name="custom_eq_recommended">Recommended</string>
     <string name="custom_eq_custom">Custom</string>
     <string name="custom_eq_low">Low</string>
@@ -11,11 +11,21 @@
     <string name="custom_eq_apply">Apply</string>
     <string name="custom_eq_queued">Settings will be sent when the earbuds are in your ears.</string>
     <string name="custom_eq_pending">Request submitted. Waiting for device confirmation.</string>
-    <string name="custom_eq_no_report">No equalizer settings have been received from the device.</string>
+    <string name="custom_eq_no_report">No equalizer settings have been received from the device yet.</string>
     <string name="custom_eq_device_recommended">Device reports: Recommended</string>
     <string name="custom_eq_device_custom">Device reports: Custom · %1$d / %2$d / %3$d</string>
     <string name="custom_eq_not_confirmed">The device did not confirm the equalizer setting. Please retry.</string>
     <string name="custom_eq_current">Device already reports this setting.</string>
     <string name="custom_eq_device_now_matches">The device now reports the requested setting.</string>
-    <string name="custom_eq_unconfirmed">No matching device report was received yet. The write may still be unapplied.</string>
+    <string name="custom_eq_unconfirmed">Sent to earbuds (some earbuds do not echo equalizer state immediately — please listen to confirm).</string>
+    <string name="custom_eq_in_case_blocked">Take at least one earbud out of the charging case before applying equalizer settings.</string>
+    <string name="custom_eq_blocked_phone_stack">Your phone system version does not yet support the advanced control channel required for equalizer writes. Updating your phone OS will unlock it automatically.</string>
+    <string name="custom_eq_blocked_channel_occupied">The advanced control channel is currently occupied by your phone\'s built-in earbud manager. Try turning off the system earbud pop-up, then retry.</string>
+    <string name="custom_eq_blocked_old_firmware">Your current earbud firmware version does not yet support Custom EQ. Please try updating your earbud firmware to a newer version.</string>
+    <string name="custom_eq_blocked_model_unsupported">This earbud model does not support the built-in Custom EQ feature.</string>
+    <string name="custom_eq_blocked_awaiting_channel">Connect your earbuds to phone audio and wait for the control channel to become ready before applying.</string>
+    <string name="custom_eq_tile_old_firmware">Firmware unsupported</string>
+    <string name="custom_eq_tile_phone_unsupported">Phone OS unsupported</string>
+    <string name="custom_eq_tile_channel_occupied">Channel occupied</string>
+    <string name="custom_eq_tile_model_unsupported">Not supported</string>
 </resources>

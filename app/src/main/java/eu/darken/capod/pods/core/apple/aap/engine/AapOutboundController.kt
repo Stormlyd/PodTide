@@ -27,25 +27,32 @@ internal data class OutboundDecision(
 
 internal class AapOutboundController(
     timeSource: TimeSource,
+    private val supportsAllowOffOption: Boolean = false,
 ) {
 
     private val coordinator = AapSettingsCoordinator(timeSource)
 
     companion object {
-        /**
-         * How long to wait for the device to confirm a setting write before treating it as diverged.
-         *
-         * AirPods Pro 3 answer a listening mode write in roughly 0.8-1.1s (measured: 833ms, 887ms,
-         * 956ms, 1008ms). A 1000ms deadline sits inside that spread, so a perfectly healthy reply
-         * could land just after the timer and trigger a bogus "Divergence detected" plus a
-         * redundant re-send. The deadline is only a backstop now: [onStateObserved] resolves the
-         * verification as soon as a matching report arrives, so raising this does not slow the
-         * success path, only how long a genuinely unanswered write waits.
-         *
-         * Kept at roughly 2x the worst measured reply rather than higher, because a real rejection
-         * still costs two full deadlines before the user is told about it.
-         */
         const val VERIFICATION_TIMEOUT_MS = 2000L
+    }
+
+    private fun isBothPodsInCase(ear: AapSetting.EarDetection?): Boolean =
+        ear != null &&
+            ear.primaryPod == AapSetting.EarDetection.PodPlacement.IN_CASE &&
+            ear.secondaryPod == AapSetting.EarDetection.PodPlacement.IN_CASE
+
+    private fun expandAllowOffUnlock(
+        podState: AapPodState,
+        command: AapCommand,
+    ): List<AapCommand> {
+        if (command is AapCommand.SetAncMode &&
+            command.mode == AapSetting.AncMode.Value.OFF &&
+            supportsAllowOffOption &&
+            podState.setting<AapSetting.AllowOffOption>()?.enabled != true
+        ) {
+            return listOf(AapCommand.SetAllowOffOption(true), command)
+        }
+        return listOf(command)
     }
 
     fun onCommandRequested(
@@ -53,11 +60,27 @@ internal class AapOutboundController(
         runtimeState: OutboundRuntimeState,
         command: AapCommand,
     ): OutboundDecision {
-        // SetDeviceName and SetDynamicEndOfCharge bypass ear-gating:
-        //  - Rename is a user-initiated metadata change, independent of wear state.
-        //  - Charge cap (setting 0x3B) is toggled while pods sit in the closed case; queueing
-        //    it until worn would make the toggle look broken for its main use case.
-        if (command !is AapCommand.SetDeviceName && command !is AapCommand.SetDynamicEndOfCharge && command !is AapCommand.SetHeadTracking && command !is AapCommand.SetHeartRateTracking) {
+        // Custom EQ (0x63) bypasses the silent ear-gating queue (matches LibrePods / podlink / PairFree / MagicPodsCore).
+        // Only reject explicitly when both buds are confirmed IN_CASE.
+        if (command is AapCommand.SetCustomEq) {
+            val earDetection = podState.setting<AapSetting.EarDetection>()
+            if (isBothPodsInCase(earDetection)) {
+                return OutboundDecision(
+                    podState = podState.copy(pendingCustomEq = null),
+                    runtimeState = runtimeState,
+                    logs = listOf("Both pods are in case, rejecting SetCustomEq"),
+                    rejectedCommand = command,
+                )
+            }
+        }
+
+        // Metadata, charge-cap, sensor streaming, and Custom EQ commands bypass ear-gating.
+        if (command !is AapCommand.SetDeviceName &&
+            command !is AapCommand.SetDynamicEndOfCharge &&
+            command !is AapCommand.SetHeadTracking &&
+            command !is AapCommand.SetHeartRateTracking &&
+            command !is AapCommand.SetCustomEq
+        ) {
             val earDetection = podState.setting<AapSetting.EarDetection>()
             if (earDetection != null && !earDetection.isEitherPodInEar) {
                 val result = coordinator.enqueue(runtimeState.pendingCommands, command, podState)
@@ -66,7 +89,7 @@ internal class AapOutboundController(
                         result.optimisticState ?: podState,
                         result.snapshot,
                         if (command is AapCommand.SetAncMode) command.mode else result.snapshot.pendingAncMode,
-                    ).let { if (command is AapCommand.SetCustomEq) it.copy(pendingCustomEq = command.value, customEqUnconfirmed = null) else it },
+                    ),
                     runtimeState = runtimeState.copy(pendingCommands = result.pendingCommands),
                     logs = listOf("No pod in ear, queuing: ${command::class.simpleName}"),
                 )
@@ -78,30 +101,48 @@ internal class AapOutboundController(
         if (command is AapCommand.SetAncMode || command is AapCommand.SetCustomEq) {
             val result = coordinator.removeFromQueue(runtimeState.pendingCommands, command::class)
             updatedPodState = applyPendingSnapshot(
-                updatedPodState, result.snapshot,
+                updatedPodState,
+                result.snapshot,
                 if (command is AapCommand.SetAncMode) command.mode else updatedPodState.pendingAncMode,
             )
-            if (command is AapCommand.SetCustomEq) updatedPodState = updatedPodState.copy(pendingCustomEq = command.value, customEqUnconfirmed = null)
+            if (command is AapCommand.SetCustomEq) {
+                updatedPodState = updatedPodState.copy(pendingCustomEq = command.value, customEqUnconfirmed = null)
+            }
             updatedRuntimeState = updatedRuntimeState.copy(pendingCommands = result.pendingCommands)
         }
 
         coordinator.optimisticUpdate(updatedPodState, command)?.let { updatedPodState = it }
 
+        val commandsToSend = expandAllowOffUnlock(updatedPodState, command)
         val verificationCheck = coordinator.verificationFor(command)
         return OutboundDecision(
             podState = updatedPodState,
             runtimeState = updatedRuntimeState.copy(
-                verification = if (command is AapCommand.SetCustomEq) updatedRuntimeState.verification else
-                    verificationCheck?.let { VerificationState(command = command, attempt = 0) } ?: updatedRuntimeState.verification,
-                customEqVerification = if (command is AapCommand.SetCustomEq)
-                    VerificationState(command = command) else updatedRuntimeState.customEqVerification,
+                verification = if (command is AapCommand.SetCustomEq) {
+                    updatedRuntimeState.verification
+                } else {
+                    verificationCheck?.let { VerificationState(command = command, attempt = 0) }
+                        ?: updatedRuntimeState.verification
+                },
+                customEqVerification = if (command is AapCommand.SetCustomEq) {
+                    VerificationState(command = command)
+                } else {
+                    updatedRuntimeState.customEqVerification
+                },
             ),
-            commandsToSend = listOf(command),
+            commandsToSend = commandsToSend,
             timerActions = if (verificationCheck != null) {
-                listOf(EngineTimerAction.Start(
-                    if (command is AapCommand.SetCustomEq) EngineTimerKey.CustomEqVerification else EngineTimerKey.Verification,
-                    VERIFICATION_TIMEOUT_MS,
-                ))
+                listOf(
+                    EngineTimerAction.Start(
+                        if (command is AapCommand.SetCustomEq) EngineTimerKey.CustomEqVerification else EngineTimerKey.Verification,
+                        VERIFICATION_TIMEOUT_MS,
+                    )
+                )
+            } else {
+                emptyList()
+            },
+            logs = if (commandsToSend.size > 1) {
+                listOf("Prepending SetAllowOffOption(true) before SetAncMode(OFF)")
             } else {
                 emptyList()
             },
@@ -125,6 +166,8 @@ internal class AapOutboundController(
         val toVerify = result.commands.firstOrNull { it is AapCommand.SetAncMode }
             ?: result.commands.lastOrNull { it !is AapCommand.SetCustomEq }
         val verificationCheck = toVerify?.let { coordinator.verificationFor(it) }
+        val expandedCommands = result.commands.flatMap { expandAllowOffUnlock(updatedPodState, it) }
+
         return OutboundDecision(
             podState = updatedPodState.copy(
                 pendingCustomEq = eqCommand?.value ?: updatedPodState.pendingCustomEq,
@@ -139,7 +182,7 @@ internal class AapOutboundController(
                 },
                 customEqVerification = eqCommand?.let { VerificationState(it) } ?: runtimeState.customEqVerification,
             ),
-            commandsToSend = result.commands,
+            commandsToSend = expandedCommands,
             timerActions = buildList {
                 if (verificationCheck != null) add(EngineTimerAction.Start(EngineTimerKey.Verification, VERIFICATION_TIMEOUT_MS))
                 if (eqCommand != null) add(EngineTimerAction.Start(EngineTimerKey.CustomEqVerification, VERIFICATION_TIMEOUT_MS))
@@ -148,15 +191,6 @@ internal class AapOutboundController(
         )
     }
 
-    /**
-     * Re-check the outstanding verification against freshly applied device state, so a confirmation
-     * is honoured the moment it arrives instead of waiting out [VERIFICATION_TIMEOUT_MS] and racing
-     * it.
-     *
-     * ANC and custom EQ have no optimistic state write. For EQ, only a fresh 0x63 setting event
-     * can clear its own verification slot; an earlier identical report or unrelated frame cannot.
-     * Other commands retain the existing timer-based verification behavior.
-     */
     fun onStateObserved(
         podState: AapPodState,
         runtimeState: OutboundRuntimeState,
@@ -165,9 +199,6 @@ internal class AapOutboundController(
         if (observedKey == AapSetting.CustomEq::class) {
             val eqVerification = runtimeState.customEqVerification
             if (eqVerification == null) {
-                // A write that timed out keeps a bounded target. If a later *fresh* 0x63 report
-                // matches it, surface that the device now reports the target; never use this path
-                // to acknowledge a newer request.
                 val lateTarget = podState.customEqUnconfirmed ?: return OutboundDecision(podState, runtimeState)
                 if (podState.setting<AapSetting.CustomEq>() != lateTarget) {
                     return OutboundDecision(podState, runtimeState)
@@ -223,8 +254,6 @@ internal class AapOutboundController(
 
         val ear = podState.setting<AapSetting.EarDetection>()
         if (ear != null && !ear.isEitherPodInEar) {
-            // Drop the pending mode too: nothing is going to confirm it now, and leaving it set
-            // would keep the UI showing a mode the device never reached.
             return OutboundDecision(
                 podState = clearPendingForCommand(podState, verification.command),
                 runtimeState = runtimeState.copy(verification = null),
@@ -255,29 +284,36 @@ internal class AapOutboundController(
         runtimeState: OutboundRuntimeState,
     ): OutboundDecision {
         val verification = runtimeState.customEqVerification ?: return OutboundDecision(podState, runtimeState)
-        // An older identical report in podState cannot acknowledge this write. Only a matching
-        // CustomEq setting event received after the request clears this slot.
-        val ear = podState.setting<AapSetting.EarDetection>()
-        if (ear != null && !ear.isEitherPodInEar) {
+        val eqCommand = verification.command as AapCommand.SetCustomEq
+
+        // Only abort if both buds are explicitly placed back in the case.
+        if (isBothPodsInCase(podState.setting<AapSetting.EarDetection>())) {
             return OutboundDecision(
-                podState = clearPendingForCommand(podState, verification.command),
+                podState = clearPendingForCommand(podState, eqCommand),
                 runtimeState = runtimeState.copy(customEqVerification = null),
-                rejectedCommand = verification.command,
+                logs = listOf("Custom EQ verification aborted: both pods in case"),
+                rejectedCommand = eqCommand,
             )
         }
+
         if (verification.attempt == 0) {
             return OutboundDecision(
                 podState = podState,
                 runtimeState = runtimeState.copy(customEqVerification = verification.copy(attempt = 1)),
-                commandsToSend = listOf(verification.command),
+                commandsToSend = listOf(eqCommand),
                 timerActions = listOf(EngineTimerAction.Start(EngineTimerKey.CustomEqVerification, VERIFICATION_TIMEOUT_MS)),
+                logs = listOf("Custom EQ unconfirmed after initial send, re-sending once"),
             )
         }
+
+        // Some firmware accepts 0x63 writes without immediately pushing an echo back.
+        // Surface as sent/unconfirmed (customEqUnconfirmed) rather than raising a false rejection error.
         return OutboundDecision(
-            podState = clearPendingForCommand(podState, verification.command)
-                .copy(customEqUnconfirmed = (verification.command as AapCommand.SetCustomEq).value),
+            podState = clearPendingForCommand(podState, eqCommand)
+                .copy(customEqUnconfirmed = eqCommand.value),
             runtimeState = runtimeState.copy(customEqVerification = null),
-            rejectedCommand = verification.command,
+            logs = listOf("Custom EQ sent without immediate device echo; keeping unconfirmed target"),
+            rejectedCommand = null,
         )
     }
 

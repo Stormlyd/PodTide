@@ -87,7 +87,10 @@ internal class AapSessionEngine(
     private val hidTracker = HidTracker { msg -> log(TAG) { msg } }
     private val inboundInterpreter = AapInboundInterpreter(profile)
     private val ancController = AapAncController()
-    private val outboundController = AapOutboundController(timeSource)
+    private val outboundController = AapOutboundController(
+        timeSource = timeSource,
+        supportsAllowOffOption = runCatching { profile.supportsAllowOffOption }.getOrDefault(false),
+    )
 
     private val sendMutex = Mutex()
     private val timerJobs = mutableMapOf<EngineTimerKey, Job>()

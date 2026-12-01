@@ -44,6 +44,18 @@ class HeadPreviewMenuTest : BaseComposeRobolectricTest() {
         composeRule.onNodeWithText("头部手势").assertIsDisplayed()
     }
 
+    @Test fun `Gen 1 and Gen 2 hide head tracking entries because they lack IMU hardware`() {
+        composeRule.setContent { PreviewWrapper {
+            DeviceSettingsScreen(
+                DeviceSettingsViewModel.State(device = null, profileModel = PodModel.AIRPODS_GEN2),
+                onNavigateUp = {},
+                headGestureConfig = eu.darken.capod.reaction.core.headgesture.HeadGestureConfig(),
+            )
+        } }
+        composeRule.onNodeWithTag("head_preview_entry").assertDoesNotExist()
+        composeRule.onNodeWithText("头部手势").assertDoesNotExist()
+    }
+
     @Test fun `Chinese preview page has explicit safe controls`() {
         var started = false
         var backed = false

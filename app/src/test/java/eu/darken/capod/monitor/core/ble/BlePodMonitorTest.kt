@@ -267,6 +267,17 @@ class BlePodMonitorTest : BaseTest() {
         harness.scan(invalid) shouldBe listOf(measured)
     }
 
+    @Test
+    fun `stale case context frame older than preference window yields to newer non-case frame`() = runTest {
+        val harness = createScanHarness()
+        val id = BlePodSnapshot.Id()
+        val staleCase = harness.pod(address = ADDRESS_X, id = id, caseContext = true, ageSeconds = 4)
+        val freshNoCase = harness.pod(address = ADDRESS_X, id = id, caseContext = false, ageSeconds = 0)
+
+        harness.scan(staleCase) shouldBe listOf(staleCase)
+        harness.scan(freshNoCase) shouldBe listOf(freshNoCase)
+    }
+
     private fun TestScope.createScanHarness(): ScanHarness {
         val batches = Channel<Collection<BleScanResult>>(Channel.UNLIMITED)
         val snapshotsByScan = mutableMapOf<BleScanResult, BlePodSnapshot>()

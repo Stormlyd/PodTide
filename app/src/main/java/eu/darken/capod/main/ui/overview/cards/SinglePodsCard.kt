@@ -5,11 +5,11 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -19,17 +19,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.twotone.BatteryChargingFull
-import androidx.compose.material.icons.twotone.Hearing
-import androidx.compose.material.icons.twotone.Tune
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,30 +36,31 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import eu.darken.capod.R
-import eu.darken.capod.monitor.core.AapStage
-import eu.darken.capod.monitor.core.visibleAncModes
-import eu.darken.capod.main.ui.overview.cards.components.AdaptiveNoiseControl
-import eu.darken.capod.main.ui.overview.cards.components.AncModeSelector
-import eu.darken.capod.main.ui.overview.cards.components.CompactBatterySummary
-import eu.darken.capod.main.ui.overview.cards.components.DebugSection
-import eu.darken.capod.main.ui.overview.cards.components.DeviceConnectionBadge
-import eu.darken.capod.main.ui.overview.cards.components.MissingPairedDeviceBanner
-import eu.darken.capod.main.ui.overview.cards.components.SignalIndicator
-import eu.darken.capod.main.ui.overview.cards.components.StatusChip
-import eu.darken.capod.main.ui.overview.cards.components.batteryTierState
 import eu.darken.capod.common.SystemTimeSource
+import eu.darken.capod.common.appleui.AppleTokens
+import eu.darken.capod.common.appleui.tabularNumbers
 import eu.darken.capod.common.compose.Preview2
 import eu.darken.capod.common.compose.PreviewWrapper
 import eu.darken.capod.common.compose.preview.MockPodDataProvider
-import eu.darken.capod.common.theming.fillColor
 import eu.darken.capod.common.theming.textColorOrNull
+import eu.darken.capod.main.ui.overview.cards.components.CompactBatterySummary
+import eu.darken.capod.main.ui.overview.cards.components.DebugSection
+import eu.darken.capod.main.ui.overview.cards.components.MissingPairedDeviceBanner
+import eu.darken.capod.main.ui.overview.cards.components.StatusChip
+import eu.darken.capod.main.ui.overview.cards.components.batteryTierState
 import eu.darken.capod.monitor.core.PodDevice
 import eu.darken.capod.monitor.core.battery.BatteryEstimate
 import eu.darken.capod.monitor.core.battery.BatteryTier
@@ -68,11 +68,16 @@ import eu.darken.capod.monitor.core.battery.batteryTier
 import eu.darken.capod.monitor.core.cachedBatteryFormatted
 import eu.darken.capod.pods.core.apple.aap.AapPodState
 import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
+import eu.darken.capod.pods.core.apple.artwork
 import eu.darken.capod.pods.core.apple.ble.batteryProgress
 import eu.darken.capod.pods.core.apple.ble.formatBatteryDurationShort
 import eu.darken.capod.pods.core.apple.ble.formatBatteryPercent
 import java.time.Instant
 
+/**
+ * Apple-inspired hardware stage card for single-body headsets (AirPods Max, Beats).
+ * Mirrors DualPodsCard's studio backdrop, tabular battery deck, and AppleListeningModeCard.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SinglePodsCard(
@@ -81,6 +86,7 @@ fun SinglePodsCard(
     showDebug: Boolean,
     now: Instant,
     isCollapsed: Boolean = false,
+    showCardTitle: Boolean = true,
     batteryEstimate: BatteryEstimate? = null,
     onToggleCollapse: (() -> Unit)? = null,
     onAncModeChange: ((AapSetting.AncMode.Value) -> Unit)? = null,
@@ -90,296 +96,276 @@ fun SinglePodsCard(
     onEditProfile: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val palette = AppleTokens.palette
 
-    ElevatedCard(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(8.dp),
-        shape = RoundedCornerShape(26.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 0.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .animateContentSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .padding(16.dp)
-                .animateContentSize(),
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(26.dp),
+            color = palette.cardSurface,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
         ) {
-            // Header
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(
-                        if (onToggleCollapse != null) {
-                            Modifier.clickable(onClick = onToggleCollapse)
-                        } else {
-                            Modifier
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(palette.heroGlowTop, palette.heroGlowBottom),
+                        )
+                    )
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (onToggleCollapse != null) {
+                                Modifier.clickable(onClick = onToggleCollapse)
+                            } else {
+                                Modifier
+                            }
+                        ),
+                ) {
+                    if (isCollapsed) {
+                        Image(
+                            painter = painterResource(device.model.artwork.hero),
+                            contentDescription = null,
+                            modifier = Modifier.size(48.dp),
+                            contentScale = ContentScale.Fit,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (showCardTitle || isCollapsed) {
+                            Text(
+                                text = device.label ?: device.getLabel(context),
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 19.sp,
+                                    letterSpacing = (-0.2).sp,
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(3.dp))
                         }
-                    ),
-            ) {
-                Image(
-                    painter = painterResource(device.iconRes),
-                    contentDescription = null,
-                    modifier = Modifier.size(44.dp),
-                )
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = device.label ?: "?",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        SignalIndicator(
-                            signalQuality = device.rssiQuality,
-                            isLive = device.isLive,
-                            modifier = Modifier.padding(start = 6.dp),
-                        )
+                        ConnectionStatusPill(device = device, modelText = device.getLabel(context))
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = device.getLabel(context),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        DeviceConnectionBadge(
-                            state = device.connectionState,
-                            modifier = Modifier.padding(start = 6.dp),
-                        )
+
+                    if (device.profileId != null && onDeviceSettings != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(palette.recessedTrack),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            IconButton(onClick = onDeviceSettings) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = stringResource(R.string.device_settings_open_cd),
+                                    tint = palette.secondaryInk,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
                 }
 
-                if (device.profileId != null && onDeviceSettings != null) {
-                    OutlinedIconButton(onClick = onDeviceSettings) {
-                        Icon(
-                            imageVector = Icons.TwoTone.Tune,
-                            contentDescription = stringResource(R.string.device_settings_open_cd),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                if (!isCollapsed
+                    && device.profileId != null
+                    && !device.hasSelectedPairedDevice
+                    && onEditProfile != null
+                ) {
+                    Spacer(Modifier.height(12.dp))
+                    MissingPairedDeviceBanner(onClick = onEditProfile)
+                }
+
+                if (isCollapsed) {
+                    Spacer(Modifier.height(8.dp))
+                    CompactBatterySummary(device = device)
+                } else {
+                    SinglePodsStageExpanded(
+                        device = device,
+                        now = now,
+                        batteryEstimate = batteryEstimate,
+                    )
                 }
             }
+        }
 
-            if (!isCollapsed
-                && device.profileId != null
-                && !device.hasSelectedPairedDevice
-                && onEditProfile != null
-            ) {
-                Spacer(modifier = Modifier.height(12.dp))
-                MissingPairedDeviceBanner(onClick = onEditProfile)
-            }
+        if (!isCollapsed && device.hasAncControl) {
+            AppleListeningModeCard(
+                device = device,
+                onAncModeChange = onAncModeChange,
+                onAdaptiveNoiseChange = onAdaptiveNoiseChange,
+            )
+        }
 
-            if (isCollapsed) {
-                CompactBatterySummary(device = device)
-            } else {
-                SinglePodsCardExpanded(
-                    device = device,
-                    showDebug = showDebug,
-                    now = now,
-                    batteryEstimate = batteryEstimate,
-                    onAncModeChange = onAncModeChange,
-                    onAdaptiveNoiseChange = onAdaptiveNoiseChange,
-                )
-            }
+        if (!isCollapsed && showDebug) {
+            DebugSection(rawDataHex = device.rawDataHex)
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ColumnScope.SinglePodsCardExpanded(
+private fun SinglePodsStageExpanded(
     device: PodDevice,
-    showDebug: Boolean,
     now: Instant,
     batteryEstimate: BatteryEstimate?,
-    onAncModeChange: ((AapSetting.AncMode.Value) -> Unit)?,
-    onAdaptiveNoiseChange: ((Int) -> Unit)?,
 ) {
     val context = LocalContext.current
+    val palette = AppleTokens.palette
 
     val percent = device.batteryHeadset
     val tier = batteryTier(percent)
     val isKnown = tier != BatteryTier.UNKNOWN
     val animatedProgress by animateFloatAsState(
         targetValue = batteryProgress(percent),
-        animationSpec = tween(600, easing = FastOutSlowInEasing),
-        label = "gaugeProgress",
+        animationSpec = tween(550, easing = FastOutSlowInEasing),
+        label = "singleGaugeProgress",
+    )
+    val ringColor = when (tier) {
+        BatteryTier.CRITICAL -> palette.coral
+        BatteryTier.WARN -> palette.amber
+        BatteryTier.GOOD -> palette.signalGreen
+        BatteryTier.UNKNOWN -> palette.tertiaryInk
+    }
+
+    Spacer(Modifier.height(10.dp))
+
+    Image(
+        painter = painterResource(device.model.artwork.hero),
+        contentDescription = null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(120.dp),
+        contentScale = ContentScale.Fit,
     )
 
-    val ringColor = tier.fillColor()
+    Spacer(Modifier.height(14.dp))
 
-    Spacer(modifier = Modifier.height(12.dp))
-
-    // Central gauge
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (!device.isLive) Modifier.alpha(0.7f) else Modifier),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .45f),
+            .then(if (!device.isLive) Modifier.alpha(0.68f) else Modifier),
+        shape = RoundedCornerShape(18.dp),
+        color = if (palette.isDark) palette.recessedTrack else Color(0xFFF6F6FA),
         tonalElevation = 0.dp,
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(88.dp)
+                    .size(80.dp)
                     .batteryTierState(tier),
             ) {
-                // Track ring
                 CircularProgressIndicator(
                     progress = { 1f },
-                    modifier = Modifier.size(88.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    strokeWidth = 8.dp,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(80.dp),
+                    color = if (palette.isDark) Color(0xFF3A3A3D) else Color(0xFFE2E2E8),
+                    strokeWidth = 7.dp,
+                    trackColor = if (palette.isDark) Color(0xFF3A3A3D) else Color(0xFFE2E2E8),
                     strokeCap = StrokeCap.Round,
                 )
-
-                // Progress ring
                 if (isKnown) {
                     CircularProgressIndicator(
                         progress = { animatedProgress },
-                        modifier = Modifier.size(88.dp),
+                        modifier = Modifier.size(80.dp),
                         color = ringColor,
-                        strokeWidth = 8.dp,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        strokeWidth = 7.dp,
+                        trackColor = Color.Transparent,
                         strokeCap = StrokeCap.Round,
                     )
                 }
-
-                // Battery percentage + time remaining, stacked inside the ring
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = formatBatteryPercent(context, percent),
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge.tabularNumbers(),
+                        fontWeight = FontWeight.Bold,
                         color = tier.textColorOrNull() ?: if (isKnown) {
-                            MaterialTheme.colorScheme.onSurface
+                            palette.primaryInk
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            palette.secondaryInk
                         },
                     )
-                    val headsetEstimate = batteryEstimate?.headset
-                    if (headsetEstimate != null) {
-                        Text(
-                            text = formatBatteryDurationShort(context, headsetEstimate.minutesRemaining),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Status chips
-            FlowRow(
-                modifier = Modifier.animateContentSize(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                when (val headsetState = device.headsetChargingState
-                    ?: device.isHeadsetBeingCharged?.let { if (it) AapPodState.ChargingState.CHARGING else null }) {
-                    AapPodState.ChargingState.CHARGING_OPTIMIZED -> StatusChip(
-                        icon = Icons.TwoTone.BatteryChargingFull,
-                        label = stringResource(R.string.pods_charging_optimized_label),
+                val headsetEstimate = batteryEstimate?.headset
+                if (headsetEstimate != null) {
+                    Text(
+                        text = formatBatteryDurationShort(context, headsetEstimate.minutesRemaining),
+                        style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                        fontWeight = FontWeight.Medium,
+                        color = palette.primaryInk,
+                        maxLines = 1,
                     )
-                    AapPodState.ChargingState.CHARGING -> {
-                        // Time-until-charged lives in the charging chip; the in-ring estimate
-                        // always means runtime, so the two can't be confused.
-                        val untilCharged = batteryEstimate?.headset?.minutesUntilCharged
-                            ?.let { formatBatteryDurationShort(context, it) }
+                }
+
+                FlowRow(
+                    modifier = Modifier.animateContentSize(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    when (device.headsetChargingState
+                        ?: device.isHeadsetBeingCharged?.let { if (it) AapPodState.ChargingState.CHARGING else null }) {
+                        AapPodState.ChargingState.CHARGING_OPTIMIZED -> StatusChip(
+                            icon = Icons.Rounded.BatteryChargingFull,
+                            label = stringResource(R.string.pods_charging_optimized_label),
+                        )
+                        AapPodState.ChargingState.CHARGING -> {
+                            val untilCharged = batteryEstimate?.headset?.minutesUntilCharged
+                                ?.let { formatBatteryDurationShort(context, it) }
+                            StatusChip(
+                                icon = Icons.Rounded.BatteryChargingFull,
+                                label = untilCharged
+                                    ?.let { "${stringResource(R.string.pods_charging_label)} · $it" }
+                                    ?: stringResource(R.string.pods_charging_label),
+                            )
+                        }
+                        else -> Unit
+                    }
+                    if (device.isBeingWorn == true) {
                         StatusChip(
-                            icon = Icons.TwoTone.BatteryChargingFull,
-                            label = untilCharged
-                                ?.let { "${stringResource(R.string.pods_charging_label)} · $it" }
-                                ?: stringResource(R.string.pods_charging_label),
+                            icon = Icons.Rounded.Hearing,
+                            label = stringResource(R.string.pods_inear_label),
                         )
                     }
-                    else -> Unit
-                }
-                if (device.isBeingWorn == true) {
-                    StatusChip(
-                        icon = Icons.TwoTone.Hearing,
-                        label = stringResource(R.string.pods_inear_label),
-                    )
                 }
             }
         }
     }
 
-    // Cached battery indicator
     if (device.isBatteryCached && !device.isLive) {
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             text = stringResource(R.string.battery_cached_label, device.cachedBatteryFormatted(now)),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.align(Alignment.End),
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.secondaryInk,
+            modifier = Modifier.fillMaxWidth(),
         )
-    }
-
-    // ANC mode selector — capability first, channel state explained separately.
-    val ancMode = device.ancMode
-    if (device.hasAncControl) {
-        Spacer(modifier = Modifier.height(12.dp))
-        if (ancMode != null) {
-            AncModeSelector(
-                currentMode = ancMode.current,
-                supportedModes = device.visibleAncModes,
-                onModeSelected = { onAncModeChange?.invoke(it) },
-                pendingMode = device.pendingAncMode,
-                enabled = device.isAapReady,
-            )
-        } else {
-            Text(
-                text = stringResource(
-                    when (device.aapStage) {
-                        AapStage.NOT_CONNECTED -> R.string.noise_control_waiting_system
-                        AapStage.NO_SESSION -> R.string.noise_control_channel_failed
-                        AapStage.OPENING, AapStage.HANDSHAKING -> R.string.noise_control_waiting_channel
-                        AapStage.READY -> R.string.noise_control_waiting_state
-                    }
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            )
-        }
-        val adaptiveMode = ancMode?.current == AapSetting.AncMode.Value.ADAPTIVE ||
-            device.pendingAncMode == AapSetting.AncMode.Value.ADAPTIVE
-        if (device.hasAdaptiveAudioNoise && adaptiveMode) {
-            Spacer(modifier = Modifier.height(8.dp))
-            AdaptiveNoiseControl(
-                level = device.adaptiveAudioNoise?.level ?: 50,
-                enabled = device.isAapReady,
-                onLevelChange = { onAdaptiveNoiseChange?.invoke(it) },
-            )
-        }
-    }
-
-    // Debug info
-    if (showDebug) {
-        DebugSection(rawDataHex = device.rawDataHex)
     }
 }
 
@@ -397,7 +383,6 @@ private fun SinglePodsCardFullPreview() = PreviewWrapper {
 @Preview2
 @Composable
 private fun SinglePodsCardEstimatePreview() = PreviewWrapper {
-    // Worn (not charging) so the "in ear" chip shows alongside the estimate.
     SinglePodsCard(
         device = MockPodDataProvider.singlePodMonitored(),
         showDebug = false,
@@ -406,68 +391,5 @@ private fun SinglePodsCardEstimatePreview() = PreviewWrapper {
             headset = BatteryEstimate.Pod(minutesRemaining = 320, fractionPerHour = 0.09f, source = BatteryEstimate.Source.LEARNED),
         ),
         onDeviceSettings = {},
-    )
-}
-
-@Preview2
-@Composable
-private fun SinglePodsCardWarnPreview() = PreviewWrapper {
-    SinglePodsCard(
-        device = MockPodDataProvider.singlePodBattery(percent = 0.20f),
-        showDebug = false,
-        now = SystemTimeSource.now(),
-    )
-}
-
-@Preview2
-@Composable
-private fun SinglePodsCardCriticalPreview() = PreviewWrapper {
-    SinglePodsCard(
-        device = MockPodDataProvider.singlePodBattery(percent = 0.08f),
-        showDebug = false,
-        now = SystemTimeSource.now(),
-    )
-}
-
-@Preview2
-@Composable
-private fun SinglePodsCardMinimalPreview() = PreviewWrapper {
-    SinglePodsCard(
-        device = MockPodDataProvider.singlePodMonitored(),
-        showDebug = false,
-        now = SystemTimeSource.now(),
-    )
-}
-
-@Preview2
-@Composable
-private fun SinglePodsCardCachedPreview() = PreviewWrapper {
-    SinglePodsCard(
-        device = MockPodDataProvider.singlePodCachedOnly(),
-        showDebug = false,
-        now = SystemTimeSource.now(),
-    )
-}
-
-@Preview2
-@Composable
-private fun SinglePodsCardCollapsedPreview() = PreviewWrapper {
-    SinglePodsCard(
-        device = MockPodDataProvider.singlePodMonitored(),
-        showDebug = false,
-        now = SystemTimeSource.now(),
-        isCollapsed = true,
-        onToggleCollapse = {},
-    )
-}
-
-@Preview2
-@Composable
-private fun SinglePodsCardMissingAddressPreview() = PreviewWrapper {
-    SinglePodsCard(
-        device = MockPodDataProvider.singlePodMissingPairedDevice(),
-        showDebug = false,
-        now = SystemTimeSource.now(),
-        onEditProfile = {},
     )
 }

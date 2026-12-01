@@ -180,6 +180,31 @@ class ModelFeaturesTest : BaseTest() {
         }
     }
 
+    @Test
+    fun `AirPods 4 and 5 model numbers resolve unambiguously via fromModelNumber`() {
+        listOf("A3050", "A3053", "A3054", "A3058").forEach { code ->
+            withClue(code) { PodModel.fromModelNumber(code) shouldBe PodModel.AIRPODS_GEN4 }
+        }
+        listOf("A3055", "A3056", "A3057", "A3059").forEach { code ->
+            withClue(code) { PodModel.fromModelNumber(code) shouldBe PodModel.AIRPODS_GEN4_ANC }
+        }
+        listOf("A3531", "A3532", "A3533", "A3530").forEach { code ->
+            withClue(code) { PodModel.fromModelNumber(code) shouldBe PodModel.AIRPODS_GEN5 }
+        }
+        listOf("A3439", "A3440", "A3441", "A3529").forEach { code ->
+            withClue(code) { PodModel.fromModelNumber(code) shouldBe PodModel.AIRPODS_GEN5_WIRELESS }
+        }
+    }
+
+    @Test
+    fun `Gen 1 and Gen 2 explicitly do not claim head tracking`() {
+        PodModel.AIRPODS_GEN1.features.hasHeadTracking shouldBe false
+        PodModel.AIRPODS_GEN2.features.hasHeadTracking shouldBe false
+        PodModel.AIRPODS_GEN3.features.hasHeadTracking shouldBe true
+        PodModel.AIRPODS_GEN4.features.hasHeadTracking shouldBe true
+        PodModel.AIRPODS_GEN5.features.hasHeadTracking shouldBe true
+    }
+
     private fun modelsWith(predicate: (PodModel.Features) -> Boolean): Set<PodModel> = PodModel.entries
         .filter { predicate(it.features) }
         .toSet()
@@ -471,6 +496,21 @@ class ModelFeaturesTest : BaseTest() {
         PodModel.AIRPODS_MAX2,
     )
 
+    private val headTrackingModels = setOf(
+        PodModel.AIRPODS_GEN3,
+        PodModel.AIRPODS_GEN4,
+        PodModel.AIRPODS_GEN4_ANC,
+        PodModel.AIRPODS_GEN5,
+        PodModel.AIRPODS_GEN5_WIRELESS,
+        PodModel.AIRPODS_PRO,
+        PodModel.AIRPODS_PRO2,
+        PodModel.AIRPODS_PRO2_USBC,
+        PodModel.AIRPODS_PRO3,
+        PodModel.AIRPODS_MAX,
+        PodModel.AIRPODS_MAX_USBC,
+        PodModel.AIRPODS_MAX2,
+    )
+
     private val featureExpectations = listOf(
         feature("hasDualPods", { it.hasDualPods }, dualPodModels),
         feature("hasCase", { it.hasCase }, dualPodModels),
@@ -495,5 +535,6 @@ class ModelFeaturesTest : BaseTest() {
         feature("hasSleepDetection", { it.hasSleepDetection }, sleepDetectionModels),
         feature("hasDynamicEndOfCharge", { it.hasDynamicEndOfCharge }, setOf(PodModel.AIRPODS_PRO3)),
         feature("hasCustomEq", { it.hasCustomEq }, customEqModels),
+        feature("hasHeadTracking", { it.hasHeadTracking }, headTrackingModels),
     )
 }

@@ -39,6 +39,20 @@ class WidgetManager @Inject constructor(
             receiverClass = AncWidgetProvider::class.java,
             manager = manager,
         )
+        refreshWidget(
+            name = "sound_level",
+            widget = SoundLevelGlanceWidget(),
+            providerClass = SoundLevelGlanceWidget::class.java,
+            receiverClass = SoundLevelWidgetProvider::class.java,
+            manager = manager,
+        )
+        refreshWidget(
+            name = "heart_rate",
+            widget = HeartRateGlanceWidget(),
+            providerClass = HeartRateGlanceWidget::class.java,
+            receiverClass = HeartRateWidgetProvider::class.java,
+            manager = manager,
+        )
     }
 
     fun installedBatteryWidgetIds(): Set<Int> =

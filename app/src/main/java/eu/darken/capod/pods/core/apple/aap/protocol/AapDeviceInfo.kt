@@ -51,6 +51,43 @@ data class AapDeviceInfo(
     /** Segment 14 — first-time-pairing timestamp for the right bud. */
     val rightEarbudFirstPaired: Instant? = null,
 ) {
+    /**
+     * Internal classification of whether the running earbud firmware supports AAP Custom EQ
+     * (opcode `0x63`). Kept internal as an enum so UI copy never hardcodes target firmware
+     * numbers while still distinguishing old-firmware drops from phone-side transport failures.
+     */
+    enum class CustomEqFirmwareSupport {
+        SUPPORTED,
+        UNSUPPORTED_OLD_FIRMWARE,
+        UNKNOWN,
+    }
+
+    val customEqFirmwareSupport: CustomEqFirmwareSupport
+        get() = evaluateCustomEqFirmwareSupport(hasReceivedCustomEqReport = false)
+
+    fun evaluateCustomEqFirmwareSupport(hasReceivedCustomEqReport: Boolean = false): CustomEqFirmwareSupport {
+        if (hasReceivedCustomEqReport) return CustomEqFirmwareSupport.SUPPORTED
+
+        val parsedGeneration = parseFirmwareGeneration(firmwareVersion)
+        val parsedMarketing = marketingVersion?.trim()?.toLongOrNull()
+
+        if ((parsedGeneration != null && parsedGeneration >= MIN_CUSTOM_EQ_FIRMWARE_GENERATION) ||
+            (parsedMarketing != null && parsedMarketing >= MIN_CUSTOM_EQ_MARKETING_VERSION)
+        ) {
+            return CustomEqFirmwareSupport.SUPPORTED
+        }
+
+        if (parsedGeneration != null && parsedGeneration < MIN_CUSTOM_EQ_FIRMWARE_GENERATION) {
+            return CustomEqFirmwareSupport.UNSUPPORTED_OLD_FIRMWARE
+        }
+
+        if (parsedMarketing != null && parsedMarketing in 1_000_000L until MIN_CUSTOM_EQ_MARKETING_VERSION) {
+            return CustomEqFirmwareSupport.UNSUPPORTED_OLD_FIRMWARE
+        }
+
+        return CustomEqFirmwareSupport.UNKNOWN
+    }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is AapDeviceInfo) return false
@@ -89,6 +126,31 @@ data class AapDeviceInfo(
         r = 31 * r + (leftEarbudFirstPaired?.hashCode() ?: 0)
         r = 31 * r + (rightEarbudFirstPaired?.hashCode() ?: 0)
         return r
+    }
+
+    companion object {
+        private const val MIN_CUSTOM_EQ_FIRMWARE_GENERATION = 9
+        private const val MIN_CUSTOM_EQ_MARKETING_VERSION = 9_000_000L
+        private val ALPHA_FIRMWARE_REGEX = Regex("""^(\d+)[A-Za-z].*$""")
+        private val NUMERIC_LEADING_REGEX = Regex("""^(\d+)(?:\..*)?$""")
+
+        /**
+         * Parses Apple's AirPods firmware generation across both marketing format ("9A348",
+         * "8A293c", "7A305") and AAP `0x1D` internal dotted format ("81.2675...6503" -> 8,
+         * "91.3100..." -> 9, "51.9.6" -> 5).
+         */
+        internal fun parseFirmwareGeneration(raw: String): Int? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            ALPHA_FIRMWARE_REGEX.matchEntire(trimmed)?.let { match ->
+                return match.groupValues[1].toIntOrNull()
+            }
+            NUMERIC_LEADING_REGEX.matchEntire(trimmed)?.let { match ->
+                val leading = match.groupValues[1].toIntOrNull() ?: return null
+                return if (leading >= 10) leading / 10 else leading
+            }
+            return null
+        }
     }
 }
 

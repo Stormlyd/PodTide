@@ -1,13 +1,15 @@
 package eu.darken.capod.common.settings
 
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Switch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.twotone.Notifications
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import eu.darken.capod.common.appleui.AppleSwitch
+import eu.darken.capod.common.appleui.PodTideHaptics
+import eu.darken.capod.common.appleui.currentHapticView
 import eu.darken.capod.common.compose.Preview2
 import eu.darken.capod.common.compose.PreviewWrapper
 
@@ -22,20 +24,26 @@ fun SettingsSwitchItem(
     enabled: Boolean = true,
     requiresUpgrade: Boolean = false,
 ) {
+    val hapticView = currentHapticView()
     SettingsBaseItem(
         icon = icon,
         title = title,
-        onClick = { onCheckedChange(!checked) },
+        onClick = {
+            val next = !checked
+            PodTideHaptics.toggle(hapticView, next)
+            onCheckedChange(next)
+        },
         modifier = modifier,
         subtitle = subtitle,
         enabled = enabled,
         requiresUpgrade = requiresUpgrade,
+        grouped = true,
         trailingContent = {
-            Switch(
+            AppleSwitch(
                 checked = checked,
                 onCheckedChange = if (requiresUpgrade) null else onCheckedChange,
                 enabled = enabled,
-                modifier = Modifier.padding(start = 16.dp)
+                modifier = Modifier.padding(start = 12.dp),
             )
         }
     )

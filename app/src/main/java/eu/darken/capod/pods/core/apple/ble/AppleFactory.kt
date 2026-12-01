@@ -54,11 +54,11 @@ class AppleFactory @Inject constructor(
 
         if (messages.size > 1) {
             log(TAG, DEBUG) {
-                "Decoded ${messages.size} continuity messages, picking first for ${scanResult.logSummary()}"
+                "Decoded ${messages.size} continuity messages for ${scanResult.logSummary()}, scanning all TLVs"
             }
         }
 
-        val proximityMessage = proximityPairingDecoder.decode(messages.first())
+        val proximityMessage = messages.firstNotNullOfOrNull { proximityPairingDecoder.decode(it) }
         if (proximityMessage == null) {
             log(TAG, VERBOSE) { "Not a proximity pairing message for ${scanResult.logSummary()}" }
             return null

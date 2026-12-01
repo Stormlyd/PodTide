@@ -28,3 +28,7 @@ The adaptive launcher foreground and monochrome vector are independently drawn a
 ## PodTide crossed-earbud tide mark, 2026-10-29
 
 The updated adaptive launcher foreground and monochrome icon are project-original editable vector line art, combining two angled earbuds with a pair of tide-like sound waves. They are distributed with the project under GPL-3.0.
+
+## PodTide 0.5.0 Ocean Teal adaptive icon, 2026-12-01
+
+`app/src/main/res/mipmap-anydpi-v26/ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `app/src/main/res/drawable/ic_launcher_monochrome.xml`, and `docs/assets/podtide-icon.png` are project-original Ocean Teal abstract ribbon-and-wave vector/rendered assets created specifically for PodTide 0.5.0 and distributed under GPL-3.0. No Apple logo, official artwork, or proprietary font is included.

@@ -38,26 +38,18 @@ object ProximityPairing {
     }
 
     fun getBleScanFilter(): Set<ScanFilter> {
-        val manufacturerData = ByteArray(CONTINUITY_PROTOCOL_MESSAGE_LENGTH).apply {
-            this[0] = CONTINUITY_PROTOCOL_MESSAGE_TYPE_PROXIMITY_PAIRING.toByte()
-            this[1] = PAIRING_MESSAGE_LENGTH.toByte()
-        }
-
-        val manufacturerDataMask = ByteArray(CONTINUITY_PROTOCOL_MESSAGE_LENGTH).apply {
-            this[0] = 1
-            this[1] = 1
-        }
+        val manufacturerData = byteArrayOf(CONTINUITY_PROTOCOL_MESSAGE_TYPE_PROXIMITY_PAIRING.toByte())
+        val manufacturerDataMask = byteArrayOf(0xFF.toByte())
         val builder = ScanFilter.Builder().apply {
             setManufacturerData(
                 ContinuityProtocol.APPLE_COMPANY_IDENTIFIER,
                 manufacturerData,
-                manufacturerDataMask
+                manufacturerDataMask,
             )
         }
         return setOf(builder.build())
     }
 
-    private const val CONTINUITY_PROTOCOL_MESSAGE_LENGTH = 27
     internal val CONTINUITY_PROTOCOL_MESSAGE_TYPE_PROXIMITY_PAIRING = 0x07.toUByte()
 
     // This is the default message length among official Apple devices, clones may have different length

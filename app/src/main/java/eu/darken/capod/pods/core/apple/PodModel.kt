@@ -72,6 +72,7 @@ enum class PodModel(
             hasEndCallMuteMic = true,
             hasMicrophoneMode = true,
             hasEarDetectionToggle = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOff = 6f, chargeFractionPerHour = 2.0f),
         caseSpec = CaseSpec(fullPairRecharges = 4.0f),
@@ -98,10 +99,11 @@ enum class PodModel(
             hasEarDetectionToggle = true,
             hasSleepDetection = true,
             hasCustomEq = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOff = 5f, chargeFractionPerHour = 2.4f),
         caseSpec = CaseSpec(fullPairRecharges = 5.0f),
-        modelNumbers = setOf("A3050", "A3053", "A3054"), // earphones
+        modelNumbers = setOf("A3050", "A3053", "A3054", "A3058"), // earphones + case
         leftPodIconRes = R.drawable.device_airpods_gen3_left,
         rightPodIconRes = R.drawable.device_airpods_gen3_right,
         caseIconRes = R.drawable.device_airpods_gen3_case,
@@ -133,10 +135,11 @@ enum class PodModel(
             hasStemConfig = true,
             hasSleepDetection = true,
             hasCustomEq = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOn = 4f, listeningHoursAncOff = 5f, chargeFractionPerHour = 2.4f),
         caseSpec = CaseSpec(fullPairRecharges = 4.0f),
-        modelNumbers = setOf("A3055", "A3056", "A3057"), // earphones
+        modelNumbers = setOf("A3055", "A3056", "A3057", "A3059"), // earphones + case
         leftPodIconRes = R.drawable.device_airpods_gen4anc_left,
         rightPodIconRes = R.drawable.device_airpods_gen4anc_right,
         caseIconRes = R.drawable.device_airpods_gen4anc_case,
@@ -168,9 +171,11 @@ enum class PodModel(
             hasStemConfig = true,
             hasSleepDetection = true,
             hasCustomEq = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOn = 4f, listeningHoursAncOff = 6f, chargeFractionPerHour = 2.0f),
         caseSpec = CaseSpec(fullPairRecharges = 4.0f),
+        modelNumbers = setOf("A3531", "A3532", "A3533", "A3530"), // earphones + USB-C case
         leftPodIconRes = R.drawable.device_airpods_gen4anc_left,
         rightPodIconRes = R.drawable.device_airpods_gen4anc_right,
         caseIconRes = R.drawable.device_airpods_gen4anc_case,
@@ -204,9 +209,11 @@ enum class PodModel(
             hasStemConfig = true,
             hasSleepDetection = true,
             hasCustomEq = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOn = 4f, listeningHoursAncOff = 6f, chargeFractionPerHour = 2.0f),
         caseSpec = CaseSpec(fullPairRecharges = 4.0f),
+        modelNumbers = setOf("A3439", "A3440", "A3441", "A3529"), // earphones + wireless case
         leftPodIconRes = R.drawable.device_airpods_gen4anc_left,
         rightPodIconRes = R.drawable.device_airpods_gen4anc_right,
         caseIconRes = R.drawable.device_airpods_gen4anc_case,
@@ -230,6 +237,7 @@ enum class PodModel(
             hasEarDetectionToggle = true,
             hasListeningModeCycle = true,
             hasAllowOffOption = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOn = 4.5f, listeningHoursAncOff = 5f, chargeFractionPerHour = 2.4f),
         modelNumbers = setOf("A2083", "A2084"), // L/R earphones
@@ -266,6 +274,7 @@ enum class PodModel(
             hasStemConfig = true,
             hasSleepDetection = true,
             hasCustomEq = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOn = 6f, chargeFractionPerHour = 2.0f),
         caseSpec = CaseSpec(fullPairRecharges = 4.0f),
@@ -303,6 +312,7 @@ enum class PodModel(
             hasStemConfig = true,
             hasSleepDetection = true,
             hasCustomEq = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOn = 6f, chargeFractionPerHour = 2.0f),
         caseSpec = CaseSpec(fullPairRecharges = 4.0f),
@@ -341,6 +351,7 @@ enum class PodModel(
             hasSleepDetection = true,
             hasDynamicEndOfCharge = true,
             hasCustomEq = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOn = 8f, chargeFractionPerHour = 1.5f),
         caseSpec = CaseSpec(fullPairRecharges = 2.0f),
@@ -363,6 +374,7 @@ enum class PodModel(
             hasEarDetectionToggle = true,
             hasListeningModeCycle = true,
             hasAllowOffOption = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOn = 20f, chargeFractionPerHour = 0.9f),
         modelNumbers = setOf("A2096"), // headphones
@@ -381,6 +393,7 @@ enum class PodModel(
             hasEarDetectionToggle = true,
             hasListeningModeCycle = true,
             hasAllowOffOption = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOn = 20f, chargeFractionPerHour = 0.9f),
         modelNumbers = setOf("A3184"), // headphones
@@ -404,6 +417,7 @@ enum class PodModel(
             hasListeningModeCycle = true,
             hasAllowOffOption = true,
             hasCustomEq = true,
+            hasHeadTracking = true,
         ),
         batterySpec = BatterySpec(listeningHoursAncOn = 20f, chargeFractionPerHour = 0.9f),
         modelNumbers = setOf("A3454"), // headphones
@@ -731,6 +745,8 @@ enum class PodModel(
         val hasDynamicEndOfCharge: Boolean = false,
         /** Three-band Custom EQ (AAP opcode 0x63) supported on H2-chip AirPods firmware. */
         val hasCustomEq: Boolean = false,
+        /** Built-in IMU head-tracking hardware (head gestures & live 3D head pose preview). */
+        val hasHeadTracking: Boolean = false,
     )
 
     /**

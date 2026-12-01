@@ -38,6 +38,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import eu.darken.capod.R
+import eu.darken.capod.common.appleui.PodTideHaptics
+import eu.darken.capod.common.appleui.currentHapticView
+import eu.darken.capod.common.appleui.rememberSliderHapticTracker
 import eu.darken.capod.main.core.sound.SoundLevelMeter
 import eu.darken.capod.main.core.sound.SoundLevelReading
 import kotlin.math.roundToInt
@@ -143,13 +146,20 @@ fun SoundLevelCard(
                 modifier = Modifier.fillMaxWidth().height(6.dp),
             )
             Spacer(Modifier.height(10.dp))
+            val hapticView = currentHapticView()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isMeasuring) {
-                    OutlinedButton(onClick = onStop) {
+                    OutlinedButton(onClick = {
+                        PodTideHaptics.tap(hapticView)
+                        onStop()
+                    }) {
                         Text(stringResource(R.string.sound_level_stop))
                     }
                 } else {
-                    Button(onClick = onStart) {
+                    Button(onClick = {
+                        PodTideHaptics.confirm(hapticView)
+                        onStart()
+                    }) {
                         Text(stringResource(R.string.sound_level_start))
                     }
                 }
@@ -172,9 +182,18 @@ fun SoundLevelCard(
                 text = stringResource(R.string.sound_level_calibration_label, calibration),
                 style = MaterialTheme.typography.labelLarge,
             )
+            val calHaptics = rememberSliderHapticTracker(
+                initialValue = calibration,
+                tickStep = 1,
+                anchors = setOf(SoundLevelMeter.MIN_CALIBRATION_DB, SoundLevelMeter.DEFAULT_CALIBRATION_DB, SoundLevelMeter.MAX_CALIBRATION_DB),
+            )
             Slider(
                 value = calibration.toFloat(),
-                onValueChange = { onCalibrationChange(it.roundToInt()) },
+                onValueChange = { next ->
+                    val rounded = next.roundToInt()
+                    calHaptics.onValueChanged(hapticView, rounded)
+                    onCalibrationChange(rounded)
+                },
                 valueRange = SoundLevelMeter.MIN_CALIBRATION_DB.toFloat()..
                     SoundLevelMeter.MAX_CALIBRATION_DB.toFloat(),
                 steps = (SoundLevelMeter.MAX_CALIBRATION_DB - SoundLevelMeter.MIN_CALIBRATION_DB) - 1,

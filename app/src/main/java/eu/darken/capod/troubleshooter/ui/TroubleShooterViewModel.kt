@@ -1,11 +1,14 @@
 package eu.darken.capod.troubleshooter.ui
 
 import android.content.Context
+import android.os.Build
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.darken.capod.R
 import eu.darken.capod.common.TimeSource
+import eu.darken.capod.common.bluetooth.BluetoothAddress
 import eu.darken.capod.common.bluetooth.ScannerMode
+import eu.darken.capod.common.bluetooth.redactedForLogs
 import eu.darken.capod.common.coroutine.DispatcherProvider
 import eu.darken.capod.common.datastore.valueBlocking
 import eu.darken.capod.common.debug.logging.Logging.Priority.INFO
@@ -14,22 +17,31 @@ import eu.darken.capod.common.debug.logging.log
 import eu.darken.capod.common.debug.logging.logTag
 import eu.darken.capod.common.uix.ViewModel4
 import eu.darken.capod.main.core.GeneralSettings
+import eu.darken.capod.monitor.core.AapStage
 import eu.darken.capod.monitor.core.DeviceMonitor
+import eu.darken.capod.monitor.core.PodDevice
 import eu.darken.capod.monitor.core.ble.BlePodMonitor
 import eu.darken.capod.monitor.core.ble.BleScanModeController
 import eu.darken.capod.monitor.core.primaryDevice
+import eu.darken.capod.pods.core.apple.aap.AapConnectionManager
+import eu.darken.capod.pods.core.apple.aap.AapDiagnosticSnapshot
+import eu.darken.capod.pods.core.apple.aap.AapFailureReason
+import eu.darken.capod.pods.core.apple.aap.AapRouteAttempt
+import eu.darken.capod.pods.core.apple.aap.protocol.AapDeviceInfo
 import eu.darken.capod.pods.core.apple.ble.BlePodSnapshot
 import eu.darken.capod.pods.core.apple.ble.devices.ApplePods
 import eu.darken.capod.pods.core.unknown.UnknownSnapshotBle
 import eu.darken.capod.profiles.core.AppleDeviceProfile
+import eu.darken.capod.profiles.core.DeviceProfile
 import eu.darken.capod.profiles.core.DeviceProfilesRepo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
@@ -44,17 +56,76 @@ class TroubleShooterViewModel @Inject constructor(
     private val blePodMonitor: BlePodMonitor,
     private val bleScanModeController: BleScanModeController,
     private val deviceMonitor: DeviceMonitor,
+    private val aapManager: AapConnectionManager,
     private val timeSource: TimeSource,
 ) : ViewModel4(dispatcherProvider) {
 
     private val _bleState = MutableStateFlow<BleState>(BleState.Intro())
+    private val socketConstructors: List<String> by lazy { aapManager.inspectSocketConstructors() }
 
     /** Guards against re-entrant runs (e.g. a double tap on "Try again"). */
     private val runLock = Mutex()
 
-    data class State(val bleState: BleState)
+    data class AapDeviceDiagnosticItem(
+        val label: String,
+        val modelLabel: String,
+        val redactedAddress: String,
+        val address: BluetoothAddress?,
+        val stage: AapStage,
+        val failureReason: AapFailureReason,
+        val isCircuitBroken: Boolean,
+        val consecutiveFailures: Int,
+        val activeRoute: String?,
+        val lastRouteAttempts: List<AapRouteAttempt>,
+        val modelNumber: String?,
+        val firmwareVersion: String?,
+        val marketingVersion: String?,
+        val customEqFirmwareSupport: AapDeviceInfo.CustomEqFirmwareSupport,
+        val hasReceivedCustomEqReport: Boolean,
+    )
 
-    val state = _bleState.map { State(it) }.asLiveState()
+    data class AapDiagnosticsState(
+        val apiLevel: Int,
+        val release: String,
+        val manufacturer: String,
+        val displayId: String,
+        val socketConstructors: List<String>,
+        val devices: List<AapDeviceDiagnosticItem>,
+        val reportText: String,
+    )
+
+    data class State(
+        val bleState: BleState,
+        val aapDiagnostics: AapDiagnosticsState? = null,
+    )
+
+    val state = combine(
+        _bleState,
+        deviceMonitor.devices.onStart { emit(emptyList()) },
+        aapManager.diagnostics,
+        profilesRepo.profiles.onStart { emit(emptyList()) },
+    ) { bleState, devices, diagnostics, profiles ->
+        State(
+            bleState = bleState,
+            aapDiagnostics = buildAapDiagnostics(
+                devices = devices,
+                diagnostics = diagnostics,
+                profiles = profiles,
+                socketConstructors = socketConstructors,
+            ),
+        )
+    }.asLiveState()
+
+    fun retryAapConnection(address: BluetoothAddress) {
+        log(TAG, INFO) { "retryAapConnection(address=${address.redactedForLogs()})" }
+        aapManager.retryConnect(address)
+    }
+
+    fun retryAllAapConnections() = launch {
+        val addresses = profilesRepo.profiles.first().mapNotNull { it.address }.distinct()
+        log(TAG, INFO) { "retryAllAapConnections(count=${addresses.size})" }
+        addresses.forEach { aapManager.retryConnect(it) }
+    }
 
     init {
         _bleState
@@ -393,5 +464,95 @@ class TroubleShooterViewModel @Inject constructor(
             } else {
                 "Scan registered but no BLE data arrived within the window." to BleState.Result.Failure.Type.PHONE
             }
+
+        internal fun buildAapDiagnostics(
+            devices: List<PodDevice>,
+            diagnostics: Map<BluetoothAddress, AapDiagnosticSnapshot>,
+            profiles: List<DeviceProfile>,
+            socketConstructors: List<String>,
+            apiLevel: Int = Build.VERSION.SDK_INT,
+            release: String = Build.VERSION.RELEASE.orEmpty(),
+            manufacturer: String = Build.MANUFACTURER.orEmpty(),
+            displayId: String = Build.DISPLAY.orEmpty(),
+        ): AapDiagnosticsState {
+            val deviceByProfile = devices.mapNotNull { dev -> dev.profileId?.let { it to dev } }.toMap()
+            val items = profiles.mapNotNull { profile ->
+                val address = profile.address ?: return@mapNotNull null
+                val device = deviceByProfile[profile.id]
+                val snap = diagnostics[address]
+                val info = device?.deviceInfo
+                val hasEqReport = device?.customEq != null
+                val eqFwSupport = device?.customEqFirmwareSupport
+                    ?: info?.evaluateCustomEqFirmwareSupport(hasReceivedCustomEqReport = hasEqReport)
+                    ?: AapDeviceInfo.CustomEqFirmwareSupport.UNKNOWN
+                AapDeviceDiagnosticItem(
+                    label = profile.label,
+                    modelLabel = device?.model?.label ?: profile.model.label,
+                    redactedAddress = address.redactedForLogs(),
+                    address = address,
+                    stage = device?.aapStage ?: AapStage.NOT_CONNECTED,
+                    failureReason = device?.aapFailureReason ?: snap?.failureReason ?: AapFailureReason.NONE,
+                    isCircuitBroken = device?.isAapCircuitBroken ?: snap?.circuitBroken ?: false,
+                    consecutiveFailures = snap?.consecutiveFailures ?: 0,
+                    activeRoute = snap?.lastRouteName,
+                    lastRouteAttempts = snap?.routeAttempts ?: emptyList(),
+                    modelNumber = info?.modelNumber?.takeIf { it.isNotBlank() },
+                    firmwareVersion = info?.firmwareVersion?.takeIf { it.isNotBlank() },
+                    marketingVersion = info?.marketingVersion?.takeIf { it.isNotBlank() },
+                    customEqFirmwareSupport = eqFwSupport,
+                    hasReceivedCustomEqReport = hasEqReport,
+                )
+            }
+
+            val report = buildString {
+                appendLine("=== PodTide AAP Diagnostics (Redacted) ===")
+                appendLine("System: Android $release (API $apiLevel) | Manufacturer=$manufacturer | Display=$displayId")
+                appendLine("BluetoothSocket constructors (${socketConstructors.size}):")
+                if (socketConstructors.isEmpty()) {
+                    appendLine("  (unavailable)")
+                } else {
+                    socketConstructors.forEach { appendLine("  - $it") }
+                }
+                appendLine("Configured devices (${items.size}):")
+                if (items.isEmpty()) {
+                    appendLine("  (none with paired BR/EDR address)")
+                } else {
+                    items.forEach { item ->
+                        appendLine("  * ${item.modelLabel} [${item.redactedAddress}]")
+                        appendLine(
+                            "    stage=${item.stage} failure=${item.failureReason} " +
+                                "circuitBroken=${item.isCircuitBroken} failures=${item.consecutiveFailures} " +
+                                "activeRoute=${item.activeRoute ?: "-"}"
+                        )
+                        appendLine(
+                            "    0x1D modelNumber=${item.modelNumber ?: "-"} " +
+                                "firmware=${item.firmwareVersion ?: "-"} " +
+                                "marketing=${item.marketingVersion ?: "-"}"
+                        )
+                        appendLine(
+                            "    0x63 eqSupport=${item.customEqFirmwareSupport} " +
+                                "reported=${item.hasReceivedCustomEqReport}"
+                        )
+                        if (item.lastRouteAttempts.isNotEmpty()) {
+                            appendLine("    routes:")
+                            item.lastRouteAttempts.forEach { attempt ->
+                                val detailPart = attempt.detail?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
+                                appendLine("      - ${attempt.routeName} (secure=${attempt.secure}): ${attempt.outcome}$detailPart")
+                            }
+                        }
+                    }
+                }
+            }.trimEnd()
+
+            return AapDiagnosticsState(
+                apiLevel = apiLevel,
+                release = release,
+                manufacturer = manufacturer,
+                displayId = displayId,
+                socketConstructors = socketConstructors,
+                devices = items,
+                reportText = report,
+            )
+        }
     }
 }

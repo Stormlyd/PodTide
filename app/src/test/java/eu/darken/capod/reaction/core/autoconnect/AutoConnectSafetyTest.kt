@@ -294,4 +294,55 @@ class AutoConnectSafetyTest : BaseTest() {
             runCurrent()
         }
     }
+
+    @Test
+    fun `second configured profile still triggers auto-connect when first profile is disabled`() = runTest {
+        val secondAddress = "11:22:33:44:55:66"
+        val secondPaired = mockk<BluetoothDevice2> { every { address } returns secondAddress }
+        every { bluetooth.bondedDevices() } returns flowOf(setOf(paired, secondPaired))
+
+        val disabledPrimary = pod().copy(
+            profileId = "profile-1",
+            reactions = ReactionConfig(autoConnect = false),
+        )
+        val now = SystemTimeSource.now()
+        val monotonicNow = monotonicNowNanos()
+        val secondNative = mockk<ScanResult> {
+            every { device } returns mockk<BluetoothDevice> { every { address } returns secondAddress }
+            every { rssi } returns -50
+            every { timestampNanos } returns monotonicNow
+            every { scanRecord } returns null
+        }
+        val secondScan = BleScanResult.fromScanResult(
+            secondNative,
+            TestTimeSource(wallNow = now, elapsedRealtimeNanosValue = monotonicNow),
+        )
+        val secondProfile = mockk<AppleDeviceProfile> {
+            every { address } returns secondAddress
+            every { id } returns "profile-2"
+        }
+        val secondBle = mockk<HasStateDetectionAirPods>(relaxed = true) {
+            every { model } returns PodModel.AIRPODS_PRO3
+            every { meta } returns ApplePods.AppleMeta(isIRKMatch = true, profile = secondProfile)
+            every { seenLastAt } returns now
+            every { scanResult } returns secondScan
+            every { state } returns HasStateDetectionAirPods.ConnectionState.IDLE
+        }
+        val enabledSecondary = PodDevice(
+            profileId = "profile-2",
+            ble = secondBle,
+            aap = null,
+            profileAddress = secondAddress,
+            reactions = ReactionConfig(autoConnect = true),
+        )
+
+        devices.value = listOf(disabledPrimary, enabledSecondary)
+        coEvery { bluetooth.requestAudioConnection(any(), any()) } returns true
+
+        val job = backgroundScope.launch { create { testScheduler.currentTime }.monitor().collect() }
+        runCurrent()
+
+        coVerify(exactly = 1) { bluetooth.requestAudioConnection(secondPaired, any()) }
+        job.cancel()
+    }
 }

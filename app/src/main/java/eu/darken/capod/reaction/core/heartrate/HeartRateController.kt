@@ -32,6 +32,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -54,7 +55,10 @@ class HeartRateController @Inject constructor(
     private val preferences = context.getSharedPreferences("podbridge_heart_history", Context.MODE_PRIVATE)
     private val requestedProfile = MutableStateFlow<String?>(null)
     private val _states = MutableStateFlow<Map<String, HeartRateUiState>>(emptyMap())
+    private val activeMonitorCollectors = AtomicInteger(0)
     val states: StateFlow<Map<String, HeartRateUiState>> = _states
+
+    fun hasActiveMonitor(): Boolean = activeMonitorCollectors.get() > 0
 
     fun state(profile: String): HeartRateUiState = _states.value[profile] ?: HeartRateUiState(history = loadHistory(profile))
     fun start(profile: String) {
@@ -97,6 +101,7 @@ class HeartRateController @Inject constructor(
     }
 
     fun monitor(): Flow<Unit> = channelFlow<Unit> {
+        activeMonitorCollectors.incrementAndGet()
         val session = HeartRateSession()
         var activeProfile: String? = null
         var activeTarget: SelectedDeviceTarget? = null
@@ -186,6 +191,9 @@ class HeartRateController @Inject constructor(
             }
         }
         try { awaitCancellation() }
-        finally { withContext(NonCancellable) { leaseMutex.withLock { stopActive() } } }
+        finally {
+            activeMonitorCollectors.decrementAndGet()
+            withContext(NonCancellable) { leaseMutex.withLock { stopActive() } }
+        }
     }.flowOn(Dispatchers.Main.immediate)
 }

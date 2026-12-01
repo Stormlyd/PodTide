@@ -1,5 +1,8 @@
 package eu.darken.capod.pods.core.apple.aap.protocol
 
+import eu.darken.capod.common.debug.logging.Logging.Priority.INFO
+import eu.darken.capod.common.debug.logging.log
+import eu.darken.capod.common.debug.logging.logTag
 import eu.darken.capod.pods.core.apple.PodModel
 import eu.darken.capod.pods.core.apple.aap.AapPodState
 import kotlin.reflect.KClass
@@ -14,6 +17,7 @@ import kotlin.reflect.KClass
 class DefaultAapDeviceProfile(
     private val model: PodModel = PodModel.UNKNOWN,
 ) : AapDeviceProfile {
+    override val supportsAllowOffOption: Boolean get() = model.features.hasAllowOffOption
     private val sensorSequence = java.util.concurrent.atomic.AtomicInteger(0)
     private fun nextSensorSequence(): Int = sensorSequence.getAndUpdate { (it + 1) and Int.MAX_VALUE }
 
@@ -54,6 +58,22 @@ class DefaultAapDeviceProfile(
         private val CASE_INFO_ALLOWLIST = setOf(
             PodModel.AIRPODS_PRO3,
         )
+
+        /**
+         * H2+ models that support extended AAP feature init (0x4D).
+         * Older W1/H1 and non-ANC standard models (Gen 1/2/3/4 standard, Max 1) skip 0x4D.
+         */
+        private val INIT_EXT_MODELS = setOf(
+            PodModel.AIRPODS_PRO2,
+            PodModel.AIRPODS_PRO2_USBC,
+            PodModel.AIRPODS_PRO3,
+            PodModel.AIRPODS_GEN4_ANC,
+            PodModel.AIRPODS_GEN5,
+            PodModel.AIRPODS_GEN5_WIRELESS,
+            PodModel.AIRPODS_MAX2,
+        )
+
+        private val TAG = logTag("AAP", "Profile")
     }
 
     private val supportedAncModes: List<AapSetting.AncMode.Value> by lazy {
@@ -75,19 +95,27 @@ class DefaultAapDeviceProfile(
         byteArrayOf(0x04, 0x00, 0x04, 0x00, 0x0f, 0x00, 0xff.toByte(), 0xff.toByte(), 0xff.toByte(), 0xff.toByte()),
     )
 
-    override fun encodeInitExt(): ByteArray = byteArrayOf(
-        0x04, 0x00, 0x04, 0x00, 0x4d, 0x00, 0xd7.toByte(), 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    )
+    override fun encodeInitExt(): ByteArray? = if (model in INIT_EXT_MODELS) {
+        byteArrayOf(
+            0x04, 0x00, 0x04, 0x00, 0x4d, 0x00, 0xd7.toByte(), 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        )
+    } else {
+        null
+    }
 
-    override fun encodeEqUnlock(): ByteArray = byteArrayOf(
-        0x04, 0x00, 0x04, 0x00,
-        AapMessageType.SET_COUNTRY_CODE.value.toByte(), 0x00,
-        0x00, 0xff.toByte(),
-        0xff.toByte(), 0xff.toByte(),
-        0xff.toByte(), 0xff.toByte(),
-        0xff.toByte(), 0xff.toByte(),
-    )
+    override fun encodeEqUnlock(): ByteArray? = if (model == PodModel.UNKNOWN || model.features.hasCustomEq) {
+        byteArrayOf(
+            0x04, 0x00, 0x04, 0x00,
+            AapMessageType.SET_COUNTRY_CODE.value.toByte(), 0x00,
+            0x00, 0xff.toByte(),
+            0xff.toByte(), 0xff.toByte(),
+            0xff.toByte(), 0xff.toByte(),
+            0xff.toByte(), 0xff.toByte(),
+        )
+    } else {
+        null
+    }
 
     override fun encodeCommand(command: AapCommand): ByteArray = when (command) {
         is AapCommand.SetCustomEq -> byteArrayOf(
@@ -106,9 +134,9 @@ class DefaultAapDeviceProfile(
         is AapCommand.SetVolumeSwipeLength -> buildSettingsMessage(AapControlId.VOLUME_SWIPE_INTERVAL.value, command.value.wireValue)
         is AapCommand.SetVolumeSwipe -> buildSettingsMessage(AapControlId.VOLUME_SWIPE_MODE.value, encodeAppleBool(command.enabled))
         is AapCommand.SetPersonalizedVolume -> buildSettingsMessage(AapControlId.ADAPTIVE_VOLUME.value, encodeAppleBool(command.enabled))
-        // Wire semantics are inverted: wire 0 = max noise reduction, wire 100 = min (transparency-like).
-        // UI value 0..100 follows user intuition (100 = max NC), so flip on write/read.
-        is AapCommand.SetAdaptiveAudioNoise -> buildSettingsMessage(AapControlId.AUTO_ANC_STRENGTH.value, 100 - command.level.coerceIn(0, 100))
+        // AUTO_ANC_STRENGTH (0x2E) wire value maps directly to ANC strength on real AirPods firmware
+        // (verified on AirPods Pro 3: wire 100 = Less Noise / max ANC, wire 50 = Default, wire 0 = More Noise / transparency).
+        is AapCommand.SetAdaptiveAudioNoise -> buildSettingsMessage(AapControlId.AUTO_ANC_STRENGTH.value, command.level.coerceIn(0, 100))
         is AapCommand.SetEndCallMuteMic -> buildEndCallMuteMicMessage(command.muteMic, command.endCall)
         is AapCommand.SetMicrophoneMode -> buildSettingsMessage(AapControlId.MIC_MODE.value, command.mode.wireValue)
         is AapCommand.SetEarDetectionEnabled -> buildSettingsMessage(AapControlId.IN_EAR_DETECTION.value, encodeAppleBool(command.enabled))
@@ -123,12 +151,19 @@ class DefaultAapDeviceProfile(
     override fun decodeSetting(message: AapMessage): Pair<KClass<out AapSetting>, AapSetting>? {
         if (message.commandType == AapMessageType.CUSTOM_EQ.value) {
             val p = message.payload
-            // The length is LE16, followed by version, state, low, mid, high.
-            if (p.size != 7 || p[0] != 5.toByte() || p[1] != 0.toByte() || p[2] != 1.toByte()) return null
+            // The length is LE16 (5), followed by version (1), state (1..2), low, mid, high (0..100).
+            // Allow trailing bytes (p.size >= 7) for newer firmware extensions while keeping strict field validation.
+            if (p.size < 7 || p[0] != 5.toByte() || p[1] != 0.toByte() || p[2] != 1.toByte()) return null
             val state = p[3].toInt() and 0xFF
-            val bands = p.drop(4).map { it.toInt() and 0xFF }
-            if (state !in 1..2 || bands.any { it !in 0..100 }) return null
-            return AapSetting.CustomEq::class to AapSetting.CustomEq(state, bands[0], bands[1], bands[2])
+            val low = p[4].toInt() and 0xFF
+            val mid = p[5].toInt() and 0xFF
+            val high = p[6].toInt() and 0xFF
+            if (state !in 1..2 || low !in 0..100 || mid !in 0..100 || high !in 0..100) return null
+            if (p.size > 7) {
+                val tail = p.copyOfRange(7, p.size).joinToString(" ") { "%02X".format(it) }
+                log(TAG, INFO) { "CustomEq 0x63 decoded with ${p.size - 7} trailing byte(s): [$tail]" }
+            }
+            return AapSetting.CustomEq::class to AapSetting.CustomEq(state, low, mid, high)
         }
         // Primary pod identity (push-only, fires on mic/primary swap)
         if (message.commandType == AapMessageType.BUD_ROLE.value) {
@@ -281,7 +316,7 @@ class DefaultAapDeviceProfile(
                 AapSetting.PersonalizedVolume::class to AapSetting.PersonalizedVolume(enabled)
             }
             AapControlId.AUTO_ANC_STRENGTH.value -> {
-                AapSetting.AdaptiveAudioNoise::class to AapSetting.AdaptiveAudioNoise(level = 100 - value.coerceIn(0, 100))
+                AapSetting.AdaptiveAudioNoise::class to AapSetting.AdaptiveAudioNoise(level = value.coerceIn(0, 100))
             }
             AapControlId.MIC_MODE.value -> {
                 val mode = AapSetting.MicrophoneMode.Mode.fromWire(value) ?: return null

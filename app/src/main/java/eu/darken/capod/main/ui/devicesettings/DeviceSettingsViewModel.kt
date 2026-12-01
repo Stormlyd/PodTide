@@ -29,6 +29,7 @@ import eu.darken.capod.monitor.core.battery.BatteryHealth
 import eu.darken.capod.monitor.core.battery.DrainProfile
 import eu.darken.capod.monitor.core.resolvedAncCycleMask
 import eu.darken.capod.pods.core.apple.aap.AapConnectionManager
+import eu.darken.capod.pods.core.apple.aap.AapFailureReason
 import eu.darken.capod.pods.core.apple.aap.protocol.AapCommand
 import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
 import eu.darken.capod.profiles.core.AppleDeviceProfile
@@ -246,6 +247,8 @@ class DeviceSettingsViewModel @Inject constructor(
                     device.hasSelectedPairedDevice,
                 isCompanionSupported = companionPresence.isSupported,
                 isCompanionAssociated = selectedAddress?.let { it in companionAddresses } == true,
+                aapFailureReason = device?.aapFailureReason ?: AapFailureReason.NONE,
+                isAapCircuitBroken = device?.isAapCircuitBroken == true,
             )
         }
     }.asLiveState()
@@ -287,6 +290,10 @@ class DeviceSettingsViewModel @Inject constructor(
         val isCompanionSupported: Boolean = false,
         /** True once the user associated this exact address, which arms the system wake-up. */
         val isCompanionAssociated: Boolean = false,
+        /** Latest AAP transport failure attribution (or [AapFailureReason.NONE] when healthy/unknown). */
+        val aapFailureReason: AapFailureReason = AapFailureReason.NONE,
+        /** True when background AAP auto-reconnect has stopped retrying for the current session. */
+        val isAapCircuitBroken: Boolean = false,
     ) {
         val reactions: ReactionConfig get() = device?.reactions ?: ReactionConfig()
     }
@@ -384,6 +391,12 @@ class DeviceSettingsViewModel @Inject constructor(
     }
 
     fun setAncMode(mode: AapSetting.AncMode.Value) = send(AapCommand.SetAncMode(mode))
+
+    fun retryAapConnection() = launch {
+        val address = currentAddress() ?: return@launch
+        log(TAG, INFO) { "retryAapConnection($address)" }
+        aapManager.retryConnect(address)
+    }
 
     fun setCustomEq(value: AapSetting.CustomEq) = send(AapCommand.SetCustomEq(value))
 

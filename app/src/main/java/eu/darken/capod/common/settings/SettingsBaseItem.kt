@@ -52,7 +52,7 @@ fun SettingsBaseItem(
     Row(
         modifier = modifier
             .then(if (grouped) Modifier.fillMaxWidth() else Modifier
-                .padding(horizontal = 12.dp, vertical = 3.dp)
+                .padding(horizontal = 16.dp, vertical = 3.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerLow))
@@ -61,10 +61,10 @@ fun SettingsBaseItem(
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
-            .padding(horizontal = 16.dp, vertical = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val contentAlpha = if (enabled) 1f else 0.5f
+        val contentAlpha = if (enabled) 1f else 0.45f
         val hasIcon = icon != null || iconPainter != null
         val tint = if (iconTinted) {
             MaterialTheme.colorScheme.primary.copy(alpha = contentAlpha)
@@ -74,15 +74,15 @@ fun SettingsBaseItem(
         if (hasIcon) {
             Box(
                 modifier = (if (subtitle != null) Modifier.align(Alignment.Top) else Modifier)
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f * contentAlpha)),
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f * contentAlpha)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (icon != null) {
-                    Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(iconSize), tint = tint)
+                    Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = tint)
                 } else if (iconPainter != null) {
-                    Icon(painter = iconPainter, contentDescription = null, modifier = Modifier.size(iconSize), tint = tint)
+                    Icon(painter = iconPainter, contentDescription = null, modifier = Modifier.size(18.dp), tint = tint)
                 }
             }
         }
@@ -90,7 +90,7 @@ fun SettingsBaseItem(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = if (hasIcon) 16.dp else 0.dp)
+                .padding(start = if (hasIcon) 13.dp else 0.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -98,7 +98,7 @@ fun SettingsBaseItem(
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Normal,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
@@ -110,8 +110,8 @@ fun SettingsBaseItem(
             if (subtitle != null) {
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f * contentAlpha),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
                     modifier = Modifier.padding(top = 2.dp)
                 )
             }

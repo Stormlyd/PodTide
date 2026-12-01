@@ -1,5 +1,8 @@
 package eu.darken.capod.troubleshooter.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,23 +12,34 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.twotone.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import eu.darken.capod.R
@@ -34,6 +48,8 @@ import eu.darken.capod.common.compose.PreviewWrapper
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import eu.darken.capod.common.error.ErrorEventHandler
 import eu.darken.capod.common.navigation.NavigationEventHandler
+import eu.darken.capod.pods.core.apple.aap.AapFailureReason
+import kotlinx.coroutines.launch
 
 @Composable
 fun TroubleShooterScreenHost(vm: TroubleShooterViewModel = hiltViewModel()) {
@@ -46,6 +62,7 @@ fun TroubleShooterScreenHost(vm: TroubleShooterViewModel = hiltViewModel()) {
             state = it,
             onStart = { vm.troubleShootBle() },
             onRetry = { vm.troubleShootBle() },
+            onRetryAapAll = { vm.retryAllAapConnections() },
             onNavigateUp = { vm.navUp() },
         )
     }
@@ -57,8 +74,15 @@ fun TroubleShooterScreen(
     onStart: () -> Unit,
     onRetry: () -> Unit,
     onNavigateUp: () -> Unit,
+    onRetryAapAll: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val copiedMessage = stringResource(R.string.troubleshooter_aap_copied)
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(text = stringResource(R.string.troubleshooter_title)) },
@@ -99,6 +123,114 @@ fun TroubleShooterScreen(
                         is TroubleShooterViewModel.BleState.Result -> {
                             ResultContent(state = bleState, onRetry = onRetry)
                         }
+                    }
+                }
+            }
+
+            state.aapDiagnostics?.let { diag ->
+                AapDiagnosticsCard(
+                    diagnostics = diag,
+                    onCopyReport = {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("PodTide AAP Diagnostics", diag.reportText))
+                        scope.launch { snackbarHostState.showSnackbar(copiedMessage) }
+                    },
+                    onRetryAll = onRetryAapAll,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AapDiagnosticsCard(
+    diagnostics: TroubleShooterViewModel.AapDiagnosticsState,
+    onCopyReport: () -> Unit,
+    onRetryAll: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(8.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.troubleshooter_aap_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = stringResource(R.string.troubleshooter_aap_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (diagnostics.devices.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.troubleshooter_aap_no_devices),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
+                diagnostics.devices.forEachIndexed { idx, item ->
+                    if (idx > 0) HorizontalDivider()
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "${item.label} (${item.modelLabel} · ${item.redactedAddress})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        val reasonSummary = when {
+                            item.failureReason.isPhoneStackUnsupported ->
+                                stringResource(R.string.podtide_aap_banner_phone_unsupported_body)
+                            item.failureReason.isChannelContention ->
+                                stringResource(R.string.podtide_aap_banner_channel_occupied_body)
+                            item.failureReason == AapFailureReason.HANDSHAKE_TIMEOUT ||
+                                item.failureReason == AapFailureReason.IO_ERROR ->
+                                stringResource(R.string.podtide_aap_banner_timeout_body)
+                            else -> null
+                        }
+                        if (reasonSummary != null) {
+                            Text(
+                                text = reasonSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = diagnostics.reportText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onCopyReport,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(text = stringResource(R.string.troubleshooter_aap_copy_report))
+                }
+                if (diagnostics.devices.isNotEmpty()) {
+                    Button(
+                        onClick = onRetryAll,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(text = stringResource(R.string.troubleshooter_aap_retry_all))
                     }
                 }
             }

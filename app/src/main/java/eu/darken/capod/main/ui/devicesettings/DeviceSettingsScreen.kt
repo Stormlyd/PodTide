@@ -5,16 +5,21 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.twotone.ArrowBack
-import androidx.compose.material.icons.twotone.BluetoothConnected
-import androidx.compose.material.icons.twotone.Headphones
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -22,7 +27,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,57 +42,40 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import eu.darken.capod.common.BuildConfigWrap
 import eu.darken.capod.R
+import eu.darken.capod.common.appleui.AppleTokens
 import eu.darken.capod.common.compose.Preview2
 import eu.darken.capod.common.compose.PreviewWrapper
 import eu.darken.capod.common.compose.preview.MOCK_NOW
 import eu.darken.capod.common.compose.preview.MockPodDataProvider
 import eu.darken.capod.common.error.ErrorEventHandler
 import eu.darken.capod.common.navigation.NavigationEventHandler
-import eu.darken.capod.common.settings.SettingsInfoBox
-import eu.darken.capod.common.settings.SettingsPreferenceItem
-import eu.darken.capod.common.settings.SettingsSection
-import eu.darken.capod.main.ui.devicesettings.cards.AapUnavailableCard
-import eu.darken.capod.main.ui.devicesettings.cards.BatteryCard
 import eu.darken.capod.main.ui.devicesettings.cards.BatteryHealthTexts
 import eu.darken.capod.main.ui.devicesettings.cards.BatteryRuntimeWarningBanner
-import eu.darken.capod.main.ui.devicesettings.cards.ControlsCard
-import eu.darken.capod.main.ui.devicesettings.cards.CustomEqCard
-import eu.darken.capod.main.ui.devicesettings.cards.HeadGestureCard
 import eu.darken.capod.main.ui.devicesettings.cards.DeviceInfoBottomSheet
-import eu.darken.capod.main.ui.devicesettings.cards.DeviceInfoCard
-import eu.darken.capod.main.ui.headpreview.HeadPreviewMenuItem
-import eu.darken.capod.main.ui.heartrate.HeartRateMenuItem
-import eu.darken.capod.main.ui.devicesettings.cards.NoiseControlCard
-import eu.darken.capod.main.ui.devicesettings.cards.NotConnectedCard
-import eu.darken.capod.main.ui.devicesettings.cards.ReactionsCard
-import eu.darken.capod.reaction.core.headgesture.HeadGestureConfig
-import eu.darken.capod.main.ui.overview.cards.components.MissingPairedDeviceBanner
-import eu.darken.capod.main.ui.devicesettings.cards.SoundCard
 import eu.darken.capod.main.ui.devicesettings.cards.buildDeviceInfoDetailItems
 import eu.darken.capod.main.ui.devicesettings.cards.buildModelLabel
 import eu.darken.capod.main.ui.devicesettings.cards.rememberDeviceInfoDetailLabels
-import eu.darken.capod.main.ui.devicesettings.components.ConnectedDevicesList
+import eu.darken.capod.main.ui.devicesettings.dialogs.RenameDialog
 import eu.darken.capod.main.ui.devicesettings.dialogs.SystemRenameUnavailableDialog
+import eu.darken.capod.main.ui.settings.general.GeneralSettingsViewModel
+import eu.darken.capod.main.ui.settings.general.SettingsHelpLauncher
+import eu.darken.capod.main.ui.shell.PodTideDeviceControlsContent
 import eu.darken.capod.monitor.core.PodDevice
-import eu.darken.capod.monitor.core.firstSeenFormatted
-import eu.darken.capod.monitor.core.lastSeenFormatted
+import eu.darken.capod.pods.core.apple.PodModel
 import eu.darken.capod.pods.core.apple.aap.AapPodState
 import eu.darken.capod.pods.core.apple.aap.protocol.AapDeviceInfo
 import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
-import eu.darken.capod.pods.core.apple.ble.AppleFactory.MatchReason
-import eu.darken.capod.pods.core.apple.ble.devices.HasStateDetection
 import eu.darken.capod.reaction.core.autoconnect.AutoConnectCondition
 import eu.darken.capod.reaction.core.charged.ChargedSlotScope
 import eu.darken.capod.reaction.core.conversation.ConversationAction
 import eu.darken.capod.reaction.core.conversation.ConversationVolumeMode
-import java.time.Duration
+import eu.darken.capod.reaction.core.headgesture.HeadGestureConfig
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -95,9 +85,12 @@ import java.time.format.FormatStyle
 fun DeviceSettingsScreenHost(
     profileId: String,
     vm: DeviceSettingsViewModel = hiltViewModel(),
+    generalVm: GeneralSettingsViewModel = hiltViewModel(),
 ) {
     ErrorEventHandler(vm)
+    ErrorEventHandler(generalVm)
     NavigationEventHandler(vm)
+    NavigationEventHandler(generalVm)
 
     LaunchedEffect(profileId) { vm.initialize(profileId) }
 
@@ -106,7 +99,10 @@ fun DeviceSettingsScreenHost(
     val snackbarHostState = remember { SnackbarHostState() }
     var showRenameUnavailableDialog by rememberSaveable { mutableStateOf(false) }
     var showListeningModeCycleDialog by rememberSaveable { mutableStateOf(false) }
+    var showBackgroundHelpDialog by rememberSaveable { mutableStateOf(false) }
+    var helpLaunchFailed by remember { mutableStateOf(false) }
     val state by vm.state.collectAsStateWithLifecycle(initialValue = null)
+    val generalState by generalVm.state.collectAsStateWithLifecycle(initialValue = null)
     val offRejectedMessage = stringResource(R.string.device_settings_anc_off_rejected_message)
     val ancNotConfirmedMessage = stringResource(R.string.anc_mode_not_confirmed_message)
     val chargeCapRejectedMessage = stringResource(R.string.device_settings_charge_cap_rejected_message)
@@ -114,8 +110,6 @@ fun DeviceSettingsScreenHost(
     val pendingInfoMessage = stringResource(R.string.device_settings_pending_info)
     val companionCreatedMessage = stringResource(R.string.settings_companion_wake_created)
 
-    // The system sometimes wants its association confirmation dialog launched by an Activity; the
-    // ViewModel hands us the IntentSender and we start it from here.
     val companionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { /* result is reported through the CompanionDeviceManager callback */ }
@@ -135,7 +129,11 @@ fun DeviceSettingsScreenHost(
         vm.events.collect { event ->
             when (event) {
                 DeviceSettingsViewModel.Event.OpenBluetoothSettings -> {
-                    context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                    try {
+                        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                    } catch (_: SecurityException) {
+                        // Some OEMs restrict launching Bluetooth settings
+                    }
                 }
 
                 is DeviceSettingsViewModel.Event.SendFailed -> {
@@ -190,9 +188,51 @@ fun DeviceSettingsScreenHost(
         SystemRenameUnavailableDialog(
             onOpenBluetoothSettings = {
                 showRenameUnavailableDialog = false
-                context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                try {
+                    context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                } catch (_: SecurityException) {
+                    // Ignore restricted settings launch
+                }
             },
             onDismiss = { showRenameUnavailableDialog = false },
+        )
+    }
+
+    if (showBackgroundHelpDialog) {
+        AlertDialog(
+            onDismissRequest = { showBackgroundHelpDialog = false },
+            title = { Text(stringResource(R.string.settings_background_help_title)) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.settings_background_help_body))
+                    Text(
+                        stringResource(R.string.settings_background_help_path),
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                    if (helpLaunchFailed) {
+                        Text(
+                            stringResource(R.string.settings_background_help_failure),
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            helpLaunchFailed = !SettingsHelpLauncher.openAppDetails(context)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(top = 12.dp),
+                    ) {
+                        Text(stringResource(R.string.settings_background_help_open))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBackgroundHelpDialog = false }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
         )
     }
 
@@ -201,6 +241,7 @@ fun DeviceSettingsScreenHost(
 
     DeviceSettingsScreen(
         state = currentState,
+        generalState = generalState,
         snackbarHostState = snackbarHostState,
         showListeningModeCycleDialog = showListeningModeCycleDialog,
         onShowListeningModeCycleDialogChange = { showListeningModeCycleDialog = it },
@@ -231,6 +272,7 @@ fun DeviceSettingsScreenHost(
         onHeadGestureConfigChange = { vm.setHeadGestureConfig(it) },
         onEditProfile = { vm.navToEditProfile() },
         onForceConnect = { vm.forceConnect() },
+        onRetryAap = { vm.retryAapConnection() },
         onUpgrade = { vm.launchUpgrade() },
         onOnePodModeChange = { vm.setOnePodMode(it) },
         onAutoPlayChange = { vm.setAutoPlay(it) },
@@ -239,6 +281,12 @@ fun DeviceSettingsScreenHost(
         onAutoConnectChange = { vm.setAutoConnect(it) },
         onAutoConnectConditionChange = { vm.setAutoConnectCondition(it) },
         onShowStatusPopUpChange = { vm.setShowStatusPopUp(it) },
+        onShowBottomPopupChange = { generalVm.setShowBottomPopup(it) },
+        onMonitoringEnabledChange = { generalVm.setMonitoringEnabled(it) },
+        onOpenBackgroundHelp = {
+            helpLaunchFailed = false
+            showBackgroundHelpDialog = true
+        },
         onNotifyWhenChargedChange = { vm.setNotifyWhenCharged(it) },
         onChargedThresholdChange = { vm.setChargedThreshold(it) },
         onChargedSlotScopeChange = { vm.setChargedSlotScope(it) },
@@ -303,24 +351,17 @@ fun DeviceSettingsScreen(
     onHeartRateClick: () -> Unit = {},
     onHeadPreviewClick: () -> Unit = {},
     onAssociateCompanion: () -> Unit = {},
+    generalState: GeneralSettingsViewModel.State? = null,
+    onShowBottomPopupChange: (Boolean) -> Unit = {},
+    onMonitoringEnabledChange: (Boolean) -> Unit = {},
+    onOpenBackgroundHelp: () -> Unit = {},
+    onRetryAap: () -> Unit = {},
 ) {
+    val palette = AppleTokens.palette
     val device = state.device
-    val features = device?.model?.features
-    val enabled = device?.isAapReady == true
-    val isPro = state.isPro || BuildConfigWrap.FLAVOR == BuildConfigWrap.Flavor.FOSS
-    // Hoisted out of DeviceInfoCard: the runtime warning banner opens the same detail sheet as the
-    // card's info icon, and both entry points can be scrolled out of composition independently.
     var showDeviceDetails by rememberSaveable { mutableStateOf(false) }
+    var showRenameDialog by rememberSaveable { mutableStateOf(false) }
 
-    val context = LocalContext.current
-    val stateDetection = device?.ble as? HasStateDetection
-    val seenFirst = device?.seenFirstAt
-    val seenLast = device?.seenLastAt
-    val firstSeen = if (device != null && seenFirst != null && seenLast != null &&
-        Duration.between(seenFirst, seenLast).toMinutes() >= 1
-    ) {
-        device.firstSeenFormatted(state.now)
-    } else null
     val locale = LocalConfiguration.current.locales[0]
     val zoneId = ZoneId.systemDefault()
     val dateFormatter = remember(locale, zoneId) {
@@ -368,22 +409,45 @@ fun DeviceSettingsScreen(
         )
     }
 
+    val currentDeviceName = device?.deviceInfo?.name?.takeIf { it.isNotBlank() }
+    if (showRenameDialog && currentDeviceName != null) {
+        RenameDialog(
+            currentName = currentDeviceName,
+            onConfirm = { newName ->
+                onDeviceNameChange(newName)
+                showRenameDialog = false
+            },
+            onDismiss = { showRenameDialog = false },
+        )
+    }
+
+    val topBarTitle = device?.label ?: state.profileLabel ?: stringResource(R.string.device_settings_title)
+    val topBarSubtitle = device?.let { buildModelLabel(it) }
+        ?: state.profileModel?.takeUnless { it == PodModel.UNKNOWN }?.label
+
     Scaffold(
+        containerColor = palette.canvas,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = palette.canvas,
+                    titleContentColor = palette.primaryInk,
+                    navigationIconContentColor = palette.primaryInk,
+                    actionIconContentColor = palette.primaryInk,
+                ),
                 title = {
                     Column {
                         Text(
-                            text = stringResource(R.string.device_settings_title),
+                            text = topBarTitle,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val profileName = device?.label ?: state.profileLabel
-                        if (profileName != null) {
+                        if (topBarSubtitle != null) {
                             Text(
-                                text = stringResource(R.string.device_settings_subtitle_profile_prefix, profileName),
+                                text = topBarSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = palette.secondaryInk,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -393,313 +457,104 @@ fun DeviceSettingsScreen(
                 navigationIcon = {
                     IconButton(onClick = onNavigateUp) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.TwoTone.ArrowBack,
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = null,
                         )
+                    }
+                },
+                actions = {
+                    if (device?.isAapReady == true && currentDeviceName != null) {
+                        IconButton(onClick = { showRenameDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = stringResource(R.string.device_settings_info_bt_name_label),
+                                tint = palette.accent,
+                            )
+                        }
+                    }
+                    if (detailItems.isNotEmpty()) {
+                        IconButton(onClick = { showDeviceDetails = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = stringResource(R.string.device_settings_info_details_action),
+                                tint = palette.accent,
+                            )
+                        }
                     }
                 },
             )
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     ) { paddingValues ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().testTag("device_settings_list"),
-            contentPadding = paddingValues,
-        ) {
-            // Device Info
-            if (device != null) {
-                item("device_info") {
-                    DeviceInfoCard(
-                        deviceInfo = device.deviceInfo,
-                        modelLabel = buildModelLabel(device),
-                        systemBluetoothName = state.systemBluetoothName,
-                        connectionStateLabel = stateDetection?.state?.getLabel(context),
-                        lastSeen = device.lastSeenFormatted(state.now),
-                        firstSeen = firstSeen,
-                        detailItems = detailItems,
-                        canRename = device.isAapReady,
-                        onRename = onDeviceNameChange,
-                        onShowDetails = { showDeviceDetails = true },
-                    )
-                }
-            }
-
-            // Profile has no paired Bluetooth device — supersedes all other state cards
-            if (device != null && !device.hasSelectedPairedDevice) {
-                item("missing_paired_device") {
-                    MissingPairedDeviceBanner(
-                        onClick = onEditProfile,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-            }
-
-            // Listening time has dropped far below the model's rating — details live in the sheet
-            val runtimeWarning = state.batteryRuntimeWarning
-            if (device != null && device.hasSelectedPairedDevice && runtimeWarning != null) {
-                item("battery_runtime_warning") {
-                    BatteryRuntimeWarningBanner(
-                        slot = runtimeWarning.slot,
-                        percent = runtimeWarning.reading.percent,
-                        onClick = { showDeviceDetails = true },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-            }
-
-            // Not nearby — no live BLE; settings require the device to be present
-            if (device != null && device.hasSelectedPairedDevice &&
-                device.ble == null && !state.isClassicallyConnected
-            ) {
-                item("not_nearby_info") {
-                    SettingsInfoBox(
-                        title = stringResource(R.string.device_settings_not_nearby_label),
-                        text = stringResource(R.string.device_settings_not_nearby_description),
-                    )
-                }
-            }
-
-            // Not connected info — device is nearby but not connected; prompt user to connect
-            if (device != null && device.hasSelectedPairedDevice &&
-                device.ble != null && !device.isAapConnected && device.address != null &&
-                !state.isClassicallyConnected
-            ) {
-                item("not_connected_info") {
-                    NotConnectedCard(
-                        isNudgeAvailable = state.isNudgeAvailable,
-                        isForceConnecting = state.isForceConnecting,
-                        onConnect = onForceConnect,
-                    )
-                }
-            }
-
-            // Broadcast identity could not be linked to a configured profile. Explain why
-            // instead of only telling the user to add another profile.
-            val matchIssue = device?.matchReason
-            if (device != null && device.ble != null && matchIssue != null && matchIssue != MatchReason.IRK_MATCH &&
-                matchIssue != MatchReason.NO_IRK_MATCH && matchIssue != MatchReason.WEAK_MODEL_ONLY
-            ) {
-                item("match_issue_info") {
-                    SettingsInfoBox(
-                        title = stringResource(R.string.device_match_issue_title),
-                        text = stringResource(
-                            when (matchIssue) {
-                                MatchReason.NO_PROFILES -> R.string.device_match_issue_no_profiles
-                                MatchReason.AMBIGUOUS_SAME_MODEL -> R.string.device_match_issue_ambiguous
-                                MatchReason.IRK_KEY_UNRESOLVED -> R.string.device_match_issue_key_unresolved
-                                else -> R.string.device_match_issue_model_mismatch
-                            }
-                        ),
-                    )
-                }
-            }
-
-            // ── Noise Control ────────────────────────────
-            if (features != null && device.hasSelectedPairedDevice && features.hasAncControl) {
-                item("noise_control_section") {
-                    NoiseControlCard(
-                        device = device,
-                        features = features,
-                        isPro = isPro,
-                        enabled = enabled,
-                        hasCustomLongPressStemAction = state.hasCustomLongPressStemAction,
-                        showListeningModeCycleDialog = showListeningModeCycleDialog,
-                        onShowListeningModeCycleDialogChange = onShowListeningModeCycleDialogChange,
-                        onAncModeChange = onAncModeChange,
-                        onNcWithOneAirPodChange = onNcWithOneAirPodChange,
-                        onAdaptiveAudioNoiseChange = onAdaptiveAudioNoiseChange,
-                        onAllowOffOptionChange = onAllowOffOptionChange,
-                        onListeningModeCycleChange = onListeningModeCycleChange,
-                        onPressControlsClick = onPressControlsClick,
-                        onUpgrade = onUpgrade,
-                    )
-                }
-            }
-
-            // Heart rate is available for Pro 3 even while the selected device is offline.
-            if ((device?.model ?: state.profileModel) == eu.darken.capod.pods.core.apple.PodModel.AIRPODS_PRO3) {
-                item("heart_rate_section") { HeartRateMenuItem(onClick = onHeartRateClick) }
-            }
-            // Head pose / gesture test page. It owns an on-demand sensor stream (started on page
-            // entry, stopped on exit), so simply having the entry costs nothing while idle.
-            if ((device?.model ?: state.profileModel) != null &&
-                (device?.model ?: state.profileModel) != eu.darken.capod.pods.core.apple.PodModel.UNKNOWN
-            ) {
-                item("head_preview_entry") {
-                    HeadPreviewMenuItem(onClick = onHeadPreviewClick)
-                }
-            }
-
-            if (headGestureConfig != null) {
-                item("head_gesture_section") {
-                    HeadGestureCard(
-                        config = headGestureConfig,
-                        onConfigChange = onHeadGestureConfigChange,
-                    )
-                }
-            }
-
-            // ── Reactions (always editable when a paired device is configured) ──
-            if (device != null && device.hasSelectedPairedDevice && features != null) {
-                item("reactions_section") {
-                    ReactionsCard(
-                        device = device,
-                        features = features,
-                        isPro = isPro,
-                        onAutoPlayChange = onAutoPlayChange,
-                        onAutoPauseChange = onAutoPauseChange,
-                        onStartMusicOnWearChange = onStartMusicOnWearChange,
-                        onOnePodModeChange = onOnePodModeChange,
-                        onConversationalAwarenessChange = onConversationalAwarenessChange,
-                        onConversationActionChange = onConversationActionChange,
-                        onConversationVolumeReductionChange = onConversationVolumeReductionChange,
-                        onConversationVolumeModeChange = onConversationVolumeModeChange,
-                        onConversationVolumeTargetChange = onConversationVolumeTargetChange,
-                        onSleepDetectionChange = onSleepDetectionChange,
-                        onAutoConnectChange = onAutoConnectChange,
-                        onAutoConnectConditionChange = onAutoConnectConditionChange,
-                        onShowStatusPopUpChange = onShowStatusPopUpChange,
-                        onOpenIssueTracker = onOpenIssueTracker,
-                    )
-                }
-            }
-
-            // ── Battery (time-remaining estimate for any live device; charge limit needs AAP) ──
-            if (device != null && features != null && device.isLive) {
-                item("battery_section") {
-                    BatteryCard(
-                        device = device,
-                        features = features,
-                        isPro = isPro,
-                        chargeCapControlEnabled = enabled,
-                        estimateEnabled = state.batteryEstimateEnabled,
-                        onDynamicEndOfChargeChange = onDynamicEndOfChargeChange,
-                        onNotifyWhenChargedChange = onNotifyWhenChargedChange,
-                        onChargedThresholdChange = onChargedThresholdChange,
-                        onChargedSlotScopeChange = onChargedSlotScopeChange,
-                        onNotifyWhenCaseLowChange = onNotifyWhenCaseLowChange,
-                        onCaseLowThresholdChange = onCaseLowThresholdChange,
-                        onEstimateEnabledChange = onBatteryEstimateEnabledChange,
-                        onResetEstimate = onResetBatteryEstimate,
-                    )
-                }
-            }
-
-            // Settings — only show when AAP is connected
-            if (features != null && device.isAapConnected && device.hasSelectedPairedDevice) {
-
-                if (features.hasCustomEq) {
-                    item("custom_eq_section") {
-                        CustomEqCard(device = device, enabled = enabled, onApply = onCustomEqApply)
-                    }
-                }
-
-                // ── Sound ────────────────────────────────────
-                val personalizedVol = device.personalizedVolume
-                val toneVol = device.toneVolume
-                val showSoundSection =
-                    (features.hasPersonalizedVolume && personalizedVol != null) ||
-                            (features.hasToneVolume && toneVol != null) ||
-                            (features.hasMicrophoneMode && device.microphoneMode != null)
-                if (showSoundSection) {
-                    item("sound_section") {
-                        SoundCard(
-                            device = device,
-                            features = features,
-                            isPro = isPro,
-                            enabled = enabled,
-                            onPersonalizedVolumeChange = onPersonalizedVolumeChange,
-                            onToneVolumeChange = onToneVolumeChange,
-                            onMicrophoneModeChange = onMicrophoneModeChange,
-                            onUpgrade = onUpgrade,
-                            onOpenIssueTracker = onOpenIssueTracker,
+        PodTideDeviceControlsContent(
+            deviceState = state,
+            generalState = generalState,
+            headGestureConfig = headGestureConfig,
+            onEditProfile = onEditProfile,
+            onForceConnect = onForceConnect,
+            onRetryAap = onRetryAap,
+            onAutoConnectChange = onAutoConnectChange,
+            onAutoConnectConditionChange = onAutoConnectConditionChange,
+            onShowStatusPopUpChange = onShowStatusPopUpChange,
+            onShowBottomPopupChange = onShowBottomPopupChange,
+            onMonitoringEnabledChange = onMonitoringEnabledChange,
+            onAssociateCompanion = onAssociateCompanion,
+            onOpenBackgroundHelp = onOpenBackgroundHelp,
+            onAutoPlayChange = onAutoPlayChange,
+            onStartMusicOnWearChange = onStartMusicOnWearChange,
+            onAutoPauseChange = onAutoPauseChange,
+            onOnePodModeChange = onOnePodModeChange,
+            onConversationalAwarenessChange = onConversationalAwarenessChange,
+            onConversationActionChange = onConversationActionChange,
+            onConversationVolumeModeChange = onConversationVolumeModeChange,
+            onConversationVolumeReductionChange = onConversationVolumeReductionChange,
+            onConversationVolumeTargetChange = onConversationVolumeTargetChange,
+            onSleepDetectionChange = onSleepDetectionChange,
+            onPressControlsClick = onPressControlsClick,
+            onListeningModeCycleChange = onListeningModeCycleChange,
+            onAllowOffOptionChange = onAllowOffOptionChange,
+            onNcWithOneAirPodChange = onNcWithOneAirPodChange,
+            onVolumeSwipeChange = onVolumeSwipeChange,
+            onVolumeSwipeLengthChange = onVolumeSwipeLengthChange,
+            onHeadGestureConfigChange = onHeadGestureConfigChange,
+            onHeadPreviewClick = onHeadPreviewClick,
+            onCustomEqApply = onCustomEqApply,
+            onPersonalizedVolumeChange = onPersonalizedVolumeChange,
+            onToneVolumeChange = onToneVolumeChange,
+            onMicrophoneModeChange = onMicrophoneModeChange,
+            onDynamicEndOfChargeChange = onDynamicEndOfChargeChange,
+            onNotifyWhenChargedChange = onNotifyWhenChargedChange,
+            onChargedThresholdChange = onChargedThresholdChange,
+            onChargedSlotScopeChange = onChargedSlotScopeChange,
+            onNotifyWhenCaseLowChange = onNotifyWhenCaseLowChange,
+            onCaseLowThresholdChange = onCaseLowThresholdChange,
+            onBatteryEstimateEnabledChange = onBatteryEstimateEnabledChange,
+            onResetBatteryEstimate = onResetBatteryEstimate,
+            onHeartRateClick = onHeartRateClick,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.canvas),
+            listTestTag = "device_settings_list",
+            contentPadding = PaddingValues(
+                top = paddingValues.calculateTopPadding(),
+                bottom = paddingValues.calculateBottomPadding() + 24.dp,
+            ),
+            externalShowCycleDialog = showListeningModeCycleDialog,
+            onExternalShowCycleDialogChange = onShowListeningModeCycleDialogChange,
+            headerContent = {
+                val runtimeWarning = state.batteryRuntimeWarning
+                if (device != null && device.hasSelectedPairedDevice && runtimeWarning != null) {
+                    item("battery_runtime_warning") {
+                        BatteryRuntimeWarningBanner(
+                            slot = runtimeWarning.slot,
+                            percent = runtimeWarning.reading.percent,
+                            onClick = { showDeviceDetails = true },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
                 }
-
-                // ── Controls ─────────────────────────────────
-                val showControlsSection = (features.hasStemConfig && device.stemConfig != null) ||
-                        (features.hasEndCallMuteMic && device.endCallMuteMic != null) ||
-                        (features.hasPressSpeed && device.pressSpeed != null) ||
-                        (features.hasPressHoldDuration && device.pressHoldDuration != null) ||
-                        (features.hasVolumeSwipe && device.volumeSwipe != null) ||
-                        (features.hasVolumeSwipeLength && device.volumeSwipeLength != null)
-                if (showControlsSection) {
-                    item("controls_section") {
-                        ControlsCard(
-                            device = device,
-                            features = features,
-                            enabled = enabled,
-                            onPressControlsClick = onPressControlsClick,
-                            onVolumeSwipeChange = onVolumeSwipeChange,
-                            onVolumeSwipeLengthChange = onVolumeSwipeLengthChange,
-                        )
-                    }
-                }
-
-                // ── Connections ───────────────────────────────
-                val connectedDevices = device.connectedDevices
-                if (connectedDevices != null && connectedDevices.devices.isNotEmpty()) {
-                    item("connections_section") {
-                        SettingsSection(title = stringResource(R.string.device_settings_category_connections_label)) {
-                            ConnectedDevicesList(
-                                devices = connectedDevices.devices,
-                                audioSource = device.audioSource,
-                            )
-                        }
-                    }
-                }
-
-                // ── System wake-up ────────────────────────────
-                // The only background path that survives process death: the system binds us when
-                // this pod appears. Association is a one-time system dialog.
-                item("companion_section") {
-                    SettingsSection {
-                        SettingsPreferenceItem(
-                            icon = Icons.TwoTone.BluetoothConnected,
-                            title = stringResource(R.string.settings_companion_wake_label),
-                            subtitle = when {
-                                !state.isCompanionSupported ->
-                                    stringResource(R.string.settings_companion_wake_unsupported)
-
-                                state.isCompanionAssociated ->
-                                    stringResource(R.string.settings_companion_wake_associated)
-
-                                else -> stringResource(R.string.settings_companion_wake_description)
-                            },
-                            value = if (state.isCompanionSupported && !state.isCompanionAssociated) {
-                                stringResource(R.string.settings_companion_wake_action)
-                            } else {
-                                null
-                            },
-                            enabled = state.isCompanionSupported && !state.isCompanionAssociated,
-                            onClick = onAssociateCompanion,
-                        )
-                    }
-                }
-
-                // The debug-only PME (0x53, hearing-aid band gains) bar chart used to be rendered
-                // here as a second section titled "Equalizer", which read as a duplicate equalizer
-                // card with a squeezed 8-bar chart. It is diagnostic data, not a user setting, so it
-                // no longer appears in the settings list at all; the values stay available in logs
-                // (see AapDeviceInfoDiagnostics) for the hearing-aid work.
-            }
-
-            // Advanced control channel not usable right now. Deliberately NOT gated on live BLE data:
-            // once the pods are system-connected the scan stops, and requiring BLE here was exactly
-            // why the reason disappeared together with the feature.
-            if (device != null && device.hasSelectedPairedDevice &&
-                state.isClassicallyConnected && !device.isAapReady
-            ) {
-                item("aap_unavailable_info") {
-                    AapUnavailableCard(stage = device.aapStage, onOpenTracker = onOpenAapTracker)
-                }
-            }
-
-            item("bottom_spacer") {
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-        }
+            },
+        )
     }
 }
 
@@ -784,47 +639,6 @@ private fun DeviceSettingsInfoOnlyPreview() = PreviewWrapper {
                 ble = MockPodDataProvider.airPodsProMixed(),
                 aap = null,
             ),
-            now = MOCK_NOW,
-        ),
-        onNavigateUp = {},
-    )
-}
-
-@Preview2
-@Composable
-private fun DeviceSettingsLowFeaturePreview() = PreviewWrapper {
-    DeviceSettingsScreen(
-        state = DeviceSettingsViewModel.State(
-            device = PodDevice(
-                profileId = "preview-low-feature",
-                label = "Beats Solo 3",
-                ble = MockPodDataProvider.beatsSolo3(),
-                aap = null,
-            ),
-            now = MOCK_NOW,
-        ),
-        onNavigateUp = {},
-    )
-}
-
-@Preview2
-@Composable
-private fun DeviceSettingsCachedOnlyPreview() = PreviewWrapper {
-    DeviceSettingsScreen(
-        state = DeviceSettingsViewModel.State(
-            device = MockPodDataProvider.dualPodCachedOnly(),
-            now = MOCK_NOW,
-        ),
-        onNavigateUp = {},
-    )
-}
-
-@Preview2
-@Composable
-private fun DeviceSettingsMissingPairedDevicePreview() = PreviewWrapper {
-    DeviceSettingsScreen(
-        state = DeviceSettingsViewModel.State(
-            device = MockPodDataProvider.dualPodMissingPairedDevice(),
             now = MOCK_NOW,
         ),
         onNavigateUp = {},

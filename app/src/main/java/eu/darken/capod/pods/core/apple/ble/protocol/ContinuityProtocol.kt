@@ -39,6 +39,16 @@ object ContinuityProtocol {
                     val dataLength = remainingData[1].toInt()
                     val dataStart = 2
                     val dataEnd = dataStart + dataLength
+                    if (dataEnd > remainingData.size) {
+                        log(TAG, WARN) {
+                            "Truncated Continuity TLV: type=0x%02X len=%d remaining=%d".format(
+                                remainingData[0].toInt(),
+                                dataLength,
+                                remainingData.size,
+                            )
+                        }
+                        break
+                    }
                     Message(
                         type = remainingData[0],
                         length = dataLength,
@@ -56,11 +66,14 @@ object ContinuityProtocol {
 
     const val APPLE_COMPANY_IDENTIFIER = 0x004C
 
-    // Continuity protocol data is in these vendor specific data sets
-    val BLE_FEATURE_UUIDS = setOf(
-        ParcelUuid.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a"),
-        ParcelUuid.fromString("2a72e02b-7b99-778f-014d-ad0b7221ec74")
-    )
+    // Continuity protocol data is in these vendor specific data sets.
+    // Lazy so pure JVM unit tests touching ContinuityProtocol.TAG do not trigger ParcelUuid.<clinit>.
+    val BLE_FEATURE_UUIDS: Set<ParcelUuid> by lazy {
+        setOf(
+            ParcelUuid.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a"),
+            ParcelUuid.fromString("2a72e02b-7b99-778f-014d-ad0b7221ec74"),
+        )
+    }
 
     val TAG = logTag("ContinuityProtocol", "Decoder")
 }

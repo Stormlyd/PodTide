@@ -15,8 +15,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import eu.darken.capod.common.appleui.currentHapticView
+import eu.darken.capod.common.appleui.rememberSliderHapticTracker
 import eu.darken.capod.common.compose.Preview2
 import eu.darken.capod.common.compose.PreviewWrapper
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsSliderItem(
@@ -32,6 +35,11 @@ fun SettingsSliderItem(
     onValueChangeFinished: (() -> Unit)? = null,
     valueLabel: ((Float) -> String)? = null,
 ) {
+    val hapticView = currentHapticView()
+    val rangeSpan = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val initialPct = (((value - valueRange.start) / rangeSpan) * 100f).roundToInt().coerceIn(0, 100)
+    val hapticTracker = rememberSliderHapticTracker(initialValue = initialPct, tickStep = 3, anchors = setOf(0, 50, 100))
+
     Column(modifier = modifier.fillMaxWidth()) {
         SettingsBaseItem(
             icon = icon,
@@ -50,7 +58,11 @@ fun SettingsSliderItem(
         ) {
             Slider(
                 value = value,
-                onValueChange = onValueChange,
+                onValueChange = { next ->
+                    val pct = (((next - valueRange.start) / rangeSpan) * 100f).roundToInt().coerceIn(0, 100)
+                    hapticTracker.onValueChanged(hapticView, pct)
+                    onValueChange(next)
+                },
                 onValueChangeFinished = onValueChangeFinished,
                 valueRange = valueRange,
                 steps = steps,

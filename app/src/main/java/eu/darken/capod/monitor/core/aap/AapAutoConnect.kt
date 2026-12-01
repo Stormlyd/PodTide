@@ -1,7 +1,9 @@
 package eu.darken.capod.monitor.core.aap
 
+import android.bluetooth.BluetoothDevice
 import eu.darken.capod.common.bluetooth.BluetoothDevice2
 import eu.darken.capod.common.bluetooth.BluetoothManager2
+import eu.darken.capod.common.bluetooth.l2cap.HiddenApiBypass
 import eu.darken.capod.common.debug.logging.Logging.Priority.INFO
 import eu.darken.capod.common.debug.logging.Logging.Priority.VERBOSE
 import eu.darken.capod.common.debug.logging.Logging.Priority.WARN
@@ -10,7 +12,7 @@ import eu.darken.capod.common.debug.logging.logTag
 import eu.darken.capod.common.flow.setupCommonEventHandlers
 import eu.darken.capod.pods.core.apple.PodModel
 import eu.darken.capod.pods.core.apple.aap.AapConnectionManager
-import eu.darken.capod.pods.core.apple.aap.AapDisconnectEvent
+import eu.darken.capod.pods.core.apple.aap.AapFailureReason
 import eu.darken.capod.pods.core.apple.aap.AapPodState
 import eu.darken.capod.profiles.core.AppleDeviceProfile
 import eu.darken.capod.profiles.core.DeviceProfile
@@ -19,10 +21,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
@@ -33,49 +37,89 @@ import javax.inject.Singleton
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Keeps the AAP control channel of *already system-connected* Apple pods alive.
+ * Keeps the AAP control channel of *already system-connected* Apple pods alive,
+ * strictly yielding priority to Classic Bluetooth audio (A2DP/HFP) auto-connect:
  *
- * The recovery loop is a single per-address task driven by the current state of
- * profiles + system connections + bonded devices + AAP state, so:
- *
- * - The initial connect after a service start and the reconnect after an AAP drop share one
- *   scheduler; two entry points can never race to build a socket to the same address.
- * - Recovery keeps going for as long as the target still qualifies (configured, bonded and
- *   system-connected). It does not stop after a fixed number of attempts, and it does not
- *   require the target to be visible over BLE: once the system is connected the pods may stop
- *   advertising entirely, which used to abort every recovery attempt.
- * - Success is defined by the AAP state reaching [AapPodState.ConnectionState.READY], not by
- *   [AapConnectionManager.connect] returning (that only means the socket/handshake was started).
- * - Cancelling the collector (user stops monitoring, service stops, Bluetooth turns off) cancels
- *   every recovery task; losing one of the preconditions cancels just that address.
+ * - Never starts a fresh AAP L2CAP connect from raw ACL-only state; `isAclConnected` is ONLY used
+ *   to keep an already-READY AAP session alive across brief HFP bounces.
+ * - Waits for A2DP audio to settle ([audioSettlingGraceMs]) — or up to [hfpOnlyGraceMs] when only
+ *   HFP is connected — before initiating L2CAP so audio auto-connect always gets first priority.
+ * - Uses bounded backoff and circuit-breaking so unsupported ROM Bluetooth stacks and OEM native
+ *   AirPods managers (ColorOS / HyperOS) are never hammered.
  */
 @Singleton
-class AapAutoConnect @Inject constructor(
+class AapAutoConnect private constructor(
     private val aapManager: AapConnectionManager,
     private val profilesRepo: DeviceProfilesRepo,
     private val bluetoothManager: BluetoothManager2,
+    private val audioSettlingGraceMs: Long,
+    private val hfpOnlyGraceMs: Long,
 ) {
+    @Inject
+    constructor(
+        aapManager: AapConnectionManager,
+        profilesRepo: DeviceProfilesRepo,
+        bluetoothManager: BluetoothManager2,
+    ) : this(
+        aapManager = aapManager,
+        profilesRepo = profilesRepo,
+        bluetoothManager = bluetoothManager,
+        audioSettlingGraceMs = AUDIO_SETTLING_GRACE_MS,
+        hfpOnlyGraceMs = HFP_ONLY_GRACE_MS,
+    )
+
+    internal constructor(
+        aapManager: AapConnectionManager,
+        profilesRepo: DeviceProfilesRepo,
+        bluetoothManager: BluetoothManager2,
+        audioSettlingGraceMs: Long,
+    ) : this(
+        aapManager = aapManager,
+        profilesRepo = profilesRepo,
+        bluetoothManager = bluetoothManager,
+        audioSettlingGraceMs = audioSettlingGraceMs,
+        hfpOnlyGraceMs = if (audioSettlingGraceMs == 0L) 0L else HFP_ONLY_GRACE_MS,
+    )
+
     private val processedModelCorrections = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-
-    /**
-     * Per-address count of consecutive attempts that never reached READY (failed socket connects and
-     * handshake-timeout disconnects). Drives the escalating recovery cooldown so a device that keeps
-     * stalling its handshake in a crowded RF environment doesn't churn a tight reconnect loop.
-     * Reset to 0 once a session works (a was-ready disconnect), the system re-connects the device, or
-     * the device leaves.
-     */
     private val preReadyFailures = ConcurrentHashMap<String, Int>()
+    private val lastFailureReasons = ConcurrentHashMap<String, AapFailureReason>()
+    private val circuitBroken = ConcurrentHashMap<String, Boolean>()
+    private val manualRetryPending = ConcurrentHashMap<String, Boolean>()
+    private val manualRetryVersion = MutableStateFlow(0L)
 
-    /** Cooldown (ms) to wait before the next attempt, given how many consecutive pre-READY failures we've seen. */
+    private fun latestFailureReason(address: String): AapFailureReason =
+        aapManager.diagnostics.value[address]?.failureReason?.takeIf { it != AapFailureReason.NONE }
+            ?: lastFailureReasons[address]
+            ?: AapFailureReason.NONE
+
     private fun cooldownFor(address: String): Long {
         val failures = preReadyFailures[address] ?: 0
         if (failures <= 0) return 0L
-        return HANDSHAKE_BACKOFF[minOf(failures - 1, HANDSHAKE_BACKOFF.lastIndex)]
+        val reason = latestFailureReason(address)
+        if (reason.isChannelContention) return CONTENTION_BACKOFF_MS
+        return if (failures <= HANDSHAKE_BACKOFF.size) {
+            HANDSHAKE_BACKOFF[failures - 1]
+        } else {
+            LONG_COOLDOWN_MS
+        }
+    }
+
+    private fun shouldStopRetrying(address: String): Boolean {
+        val failures = preReadyFailures[address] ?: 0
+        if (failures <= 0) return false
+        val reason = latestFailureReason(address)
+        return when {
+            reason.shouldCircuitBreak -> failures >= MAX_STACK_UNSUPPORTED_ATTEMPTS
+            reason.isChannelContention -> failures >= MAX_CONTENTION_ROUNDS
+            else -> false
+        }
     }
 
     fun monitor(): Flow<Unit> = merge(
         recoveryDriver(),
         penaltyTracker(),
+        manualRetryTracker(),
         correctModelOnDeviceInfo(),
     )
 
@@ -84,13 +128,23 @@ class AapAutoConnect @Inject constructor(
         val connectedDevices: List<BluetoothDevice2>,
         val bondedDevices: Set<BluetoothDevice2>,
         val states: Map<String, AapPodState>,
+        val retryEpoch: Long,
     )
 
-    /**
-     * Declarative driver: on every state change it reconciles the set of recovery tasks with the set
-     * of addresses that currently qualify, then lets each task run until the address stops qualifying
-     * or reaches READY.
-     */
+    private fun manualRetryTracker(): Flow<Unit> = channelFlow<Unit> {
+        aapManager.retryRequests.collect { address ->
+            log(TAG, INFO) { "Manual AAP retry triggered for $address — clearing penalties & circuit breaker" }
+            preReadyFailures.remove(address)
+            lastFailureReasons.remove(address)
+            circuitBroken.remove(address)
+            manualRetryPending[address] = true
+            manualRetryVersion.value += 1
+        }
+    }.setupCommonEventHandlers(TAG) { "manualRetry" }
+
+    private fun audioConnectedFlow(): Flow<Set<String>?> =
+        runCatching { bluetoothManager.audioConnectedAddresses }.getOrElse { flowOf(null) }
+
     private fun recoveryDriver(): Flow<Unit> = channelFlow<Unit> {
         val jobs = mutableMapOf<String, Job>()
         var lastConnected: Set<String> = emptySet()
@@ -100,26 +154,42 @@ class AapAutoConnect @Inject constructor(
                 bluetoothManager.connectedDevices,
                 bluetoothManager.bondedDevices(),
                 aapManager.allStates,
-            ) { profiles, connectedDevices, bondedDevices, states ->
-                RecoveryInput(profiles, connectedDevices, bondedDevices, states)
+                manualRetryVersion,
+            ) { profiles, connectedDevices, bondedDevices, states, retryEpoch ->
+                RecoveryInput(profiles, connectedDevices, bondedDevices, states, retryEpoch)
             }.collect { input ->
-                val connected = input.connectedDevices.map { it.address }.toSet()
+                val bonded = input.bondedDevices.associateBy { it.address }
+                val profileConnected = input.connectedDevices.map { it.address }.toSet()
 
-                // A fresh system connection (the user just put the pods in / opened the lid) is a new
-                // session: drop the penalty so recovery reacts immediately instead of waiting out an
-                // escalated cooldown earned by an earlier, unrelated outage.
+                // ACL cross-check ONLY protects an already-READY (or active) AAP session from brief
+                // HFP AT bounces; NEVER use raw ACL alone to race ahead of A2DP/HFP auto-connect.
+                val aclKeepAlive = input.profiles
+                    .mapNotNull { it.address }
+                    .filter { addr ->
+                        addr !in profileConnected &&
+                            input.states[addr]?.connectionState == AapPodState.ConnectionState.READY &&
+                            isAclConnected(bonded[addr]?.internal)
+                    }
+                    .toSet()
+
+                val connected = profileConnected + aclKeepAlive
+
+                // Fresh system connection clears prior circuit breakers & penalties.
                 (connected - lastConnected).forEach { address ->
                     preReadyFailures.remove(address)
+                    lastFailureReasons.remove(address)
+                    circuitBroken.remove(address)
+                    aapManager.clearDiagnostics(address)
                 }
                 lastConnected = connected
 
-                val bonded = input.bondedDevices.associateBy { it.address }
                 val targets = input.profiles
                     .filter { profile ->
                         val address = profile.address
                         !address.isNullOrBlank() &&
-                            address in connected &&
+                            address in profileConnected &&
                             address in bonded &&
+                            circuitBroken[address] != true &&
                             input.states[address]?.connectionState != AapPodState.ConnectionState.READY
                     }
                     .associateBy { it.address!! }
@@ -130,7 +200,8 @@ class AapAutoConnect @Inject constructor(
                 targets.forEach { (address, profile) ->
                     if (jobs[address]?.isActive != true) {
                         val device = bonded[address] ?: return@forEach
-                        jobs[address] = launch { recover(address, profile, device) }
+                        val skipGrace = manualRetryPending.remove(address) == true
+                        jobs[address] = launch { recover(address, profile, device, skipInitialGrace = skipGrace) }
                     }
                 }
             }
@@ -140,39 +211,78 @@ class AapAutoConnect @Inject constructor(
         }
     }.setupCommonEventHandlers(TAG) { "recovery" }
 
-    /**
-     * Maintains the pre-READY penalty counters only; it never drives connections. A disconnect that
-     * had a working session resets the penalty (prompt recovery), one that never reached READY
-     * escalates it (a stalling handshake must not spin).
-     */
     private fun penaltyTracker(): Flow<Unit> = channelFlow<Unit> {
         aapManager.disconnectEvents.collect { event ->
             if (event.wasEverReady) {
                 preReadyFailures.remove(event.address)
+                lastFailureReasons.remove(event.address)
+                circuitBroken.remove(event.address)
             } else {
+                if (event.failureReason != AapFailureReason.NONE) {
+                    lastFailureReasons[event.address] = event.failureReason
+                }
                 preReadyFailures.merge(event.address, 1, Int::plus)
             }
         }
     }.setupCommonEventHandlers(TAG) { "penalties" }
 
+    private suspend fun awaitAudioSettled(address: String) {
+        if (audioSettlingGraceMs <= 0L && hfpOnlyGraceMs <= 0L) return
+        val audioFlow = audioConnectedFlow()
+        val initialAudio = withTimeoutOrNull(150L) { audioFlow.first() }
+        if (initialAudio != null && address !in initialAudio && hfpOnlyGraceMs > 0L) {
+            log(TAG) { "Deferring AAP for $address until A2DP audio connects (up to ${hfpOnlyGraceMs}ms)" }
+            val a2dpArrived = withTimeoutOrNull(hfpOnlyGraceMs) {
+                audioFlow.first { it != null && address in it }
+            } != null
+            if (!a2dpArrived) {
+                // HFP-only session (e.g. call-only or single-ear HFP): already waited hfpOnlyGraceMs.
+                log(TAG) { "A2DP not observed after ${hfpOnlyGraceMs}ms for $address — proceeding with AAP" }
+                return
+            }
+        }
+        if (audioSettlingGraceMs > 0L) {
+            log(TAG, VERBOSE) { "Waiting ${audioSettlingGraceMs}ms audio settling grace before AAP connect for $address" }
+            delay(audioSettlingGraceMs)
+        }
+    }
+
     private suspend fun recover(
         address: String,
         profile: DeviceProfile,
         bonded: BluetoothDevice2,
+        skipInitialGrace: Boolean = false,
     ) {
         val bluetoothDevice = bonded.internal ?: return
         var attempt = 0
 
+        if (!skipInitialGrace && (preReadyFailures[address] ?: 0) == 0) {
+            awaitAudioSettled(address)
+        }
+
         while (true) {
+            if (shouldStopRetrying(address)) {
+                val failures = preReadyFailures[address] ?: 0
+                val reason = latestFailureReason(address)
+                circuitBroken[address] = true
+                aapManager.updateCircuitBreakerState(address, failures, circuitBroken = true)
+                log(TAG, WARN) {
+                    "AAP recovery circuit-broken for $address after $failures failures (reason=$reason); waiting for reconnect or manual retry"
+                }
+                return
+            }
+
             val cooldown = cooldownFor(address)
             if (cooldown > 0) {
-                log(TAG) { "AAP recovery cooldown ${cooldown}ms for $address (preReadyFailures=${preReadyFailures[address]})" }
+                log(TAG) { "AAP recovery cooldown ${cooldown}ms for $address (preReadyFailures=${preReadyFailures[address]}, reason=${latestFailureReason(address)})" }
                 delay(cooldown)
             }
 
             if (aapManager.allStates.value[address]?.connectionState == AapPodState.ConnectionState.READY) {
                 log(TAG, VERBOSE) { "AAP recovery already satisfied for $address" }
                 preReadyFailures.remove(address)
+                lastFailureReasons.remove(address)
+                circuitBroken.remove(address)
                 return
             }
 
@@ -184,27 +294,31 @@ class AapAutoConnect @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 log(TAG, WARN) { "AAP recovery attempt $attempt failed for $address: ${e.message}" }
-                preReadyFailures.merge(address, 1, Int::plus)
+                val failures = preReadyFailures.merge(address, 1, Int::plus) ?: 1
+                aapManager.diagnostics.value[address]?.failureReason?.takeIf { it != AapFailureReason.NONE }?.let {
+                    lastFailureReasons[address] = it
+                }
+                aapManager.updateCircuitBreakerState(address, failures, circuitBroken = false)
                 continue
             }
 
             if (awaitReady(address)) {
                 log(TAG) { "AAP recovery reached READY for $address after $attempt attempt(s)" }
                 preReadyFailures.remove(address)
+                lastFailureReasons.remove(address)
+                circuitBroken.remove(address)
                 return
             }
 
-            // The socket was accepted but the handshake never completed (or dropped before READY).
-            // Escalate and try again: the target still qualifies, so recovery must not stop here.
             log(TAG, WARN) { "AAP recovery attempt $attempt did not reach READY for $address" }
-            preReadyFailures.merge(address, 1, Int::plus)
+            val failures = preReadyFailures.merge(address, 1, Int::plus) ?: 1
+            aapManager.diagnostics.value[address]?.failureReason?.takeIf { it != AapFailureReason.NONE }?.let {
+                lastFailureReasons[address] = it
+            }
+            aapManager.updateCircuitBreakerState(address, failures, circuitBroken = false)
         }
     }
 
-    /**
-     * Waits for the AAP state to settle. [AapConnectionManager.connect] returning only means the
-     * connection was started, so READY is the only evidence of a usable control channel.
-     */
     private suspend fun awaitReady(address: String): Boolean {
         val states = aapManager.allStates
             .map { it[address]?.connectionState }
@@ -227,7 +341,6 @@ class AapAutoConnect @Inject constructor(
         .map { states -> states.mapValues { (_, state) -> state.deviceInfo?.modelNumber } }
         .distinctUntilChanged()
         .map { modelNumbers ->
-            // Clean up tracking for addresses that disconnected
             processedModelCorrections.retainAll(modelNumbers.keys)
 
             for ((address, modelNumber) in modelNumbers) {
@@ -238,8 +351,6 @@ class AapAutoConnect @Inject constructor(
                 try {
                     val detectedModel = PodModel.fromModelNumber(modelNumber)
                     if (detectedModel == null) {
-                        // Unmapped hardware number (e.g. a new case revision). Log it so a bug report
-                        // carries the real identifier — never guess a model from an unknown number.
                         log(TAG, INFO) { "AAP reported unmapped model number '$modelNumber' for $address" }
                         continue
                     }
@@ -254,8 +365,6 @@ class AapAutoConnect @Inject constructor(
                         continue
                     }
 
-                    // Same physical product, different model entry (wired vs wireless charging case).
-                    // Record the more accurate label without tearing down a working control channel.
                     if (profile.model.isInterchangeableWith(detectedModel)) {
                         log(TAG) { "AAP model refined within family for $address: ${profile.model} -> $detectedModel" }
                         profilesRepo.updateProfile(profile.copy(model = detectedModel))
@@ -264,14 +373,12 @@ class AapAutoConnect @Inject constructor(
 
                     log(TAG) { "AAP model mismatch for $address: profile=${profile.model}, detected=$detectedModel" }
 
-                    // Allow key exchange (AapKeyPersister) to complete before disconnecting
                     delay(2.seconds)
 
                     aapManager.disconnect(address)
                     profilesRepo.updateProfile(profile.copy(model = detectedModel))
                     log(TAG) { "AAP model corrected for $address: ${profile.model} -> $detectedModel" }
 
-                    // Reconnect explicitly
                     val bonded = bluetoothManager.bondedDevices().first()
                         .firstOrNull { it.address == address }
                     if (bonded != null) {
@@ -288,18 +395,39 @@ class AapAutoConnect @Inject constructor(
     companion object {
         private val TAG = logTag("Monitor", "AapAutoConnect")
 
-        /** How long a started connection may stay non-DISCONNECTED before we call it a failed attempt. */
         internal const val START_TIMEOUT_MS = 3_000L
-
-        /** How long a started handshake may take to reach READY before we treat it as a failed attempt. */
         internal const val READY_TIMEOUT_MS = 10_000L
 
+        /** Bounded escalating backoff for standard retries: 2s → 6s → 15s. */
+        internal val HANDSHAKE_BACKOFF = longArrayOf(2_000L, 6_000L, 15_000L)
+
+        /** After 3 failures caused by an unsupported phone Bluetooth stack, circuit-break. */
+        internal const val MAX_STACK_UNSUPPORTED_ATTEMPTS = 3
+
+        /** Backoff when OEM native AirPods service (ColorOS / HyperOS) contends for PSM 0x1001. */
+        internal const val CONTENTION_BACKOFF_MS = 60_000L
+        internal const val MAX_CONTENTION_ROUNDS = 2
+
+        /** Slow steady-state cooldown after exhausting the initial 2s/6s/15s ladder on transient errors. */
+        internal const val LONG_COOLDOWN_MS = 60_000L
+
+        /** Yield to Classic Bluetooth A2DP audio negotiation before opening L2CAP PSM 0x1001. */
+        internal const val AUDIO_SETTLING_GRACE_MS = 1_200L
+
+        /** Extra wait when only HFP is connected so A2DP can finish establishing first. */
+        internal const val HFP_ONLY_GRACE_MS = 3_000L
+
         /**
-         * Gentle escalating cooldown (ms) applied before a recovery attempt, indexed by consecutive
-         * pre-READY failures minus one. The ladder is 2 s → 5 s and then cycles: a stalled handshake
-         * should retry within seconds (a user who just put the pods in expects controls back quickly),
-         * while a single attempt already costs up to [READY_TIMEOUT_MS], so this cannot spin.
+         * Safely invokes hidden `BluetoothDevice.isConnected()` (ACL link status).
+         * Returns false on JVM mocks or when hidden API access is unavailable.
          */
-        internal val HANDSHAKE_BACKOFF = longArrayOf(2_000, 5_000)
+        internal fun isAclConnected(device: BluetoothDevice?): Boolean {
+            if (device == null) return false
+            return runCatching {
+                HiddenApiBypass.ensureBluetoothExempted()
+                val method = BluetoothDevice::class.java.getMethod("isConnected")
+                (method.invoke(device) as? Boolean) == true
+            }.getOrDefault(false)
+        }
     }
 }

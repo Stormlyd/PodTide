@@ -28,7 +28,7 @@ class CustomEqEngineTest : BaseTest() {
     }
 
     @Test
-    fun `previous equal readback and unrelated traffic cannot confirm new EQ request`() = runTest {
+    fun `previous equal readback and unrelated traffic mark EQ unconfirmed without false rejection`() = runTest {
         val engine = ready(this)
         engine.processMessage(AapMessage.parse(profile.encodeCommand(AapCommand.SetCustomEq(eq)))!!)
         val rejected = mutableListOf<AapCommand>()
@@ -37,14 +37,16 @@ class CustomEqEngineTest : BaseTest() {
         engine.send(AapCommand.SetCustomEq(eq)) { sent += it }
         engine.processMessage(frame(9, 0x26, 1))
         advanceTimeBy(4001); runCurrent()
-        rejected shouldContain AapCommand.SetCustomEq(eq)
+        // Custom EQ does not emit red rejection on silent firmware echo; it records customEqUnconfirmed instead.
+        rejected shouldBe emptyList()
         sent.size shouldBe 2
+        engine.state.value.customEqUnconfirmed shouldBe eq
         engine.state.value.customEqConfirmationRevision shouldBe 0
         engine.reset()
     }
 
     @Test
-    fun `concurrent ANC and EQ each retain verification and reject missing echoes`() = runTest {
+    fun `concurrent ANC rejects missing echo while EQ transitions to unconfirmed`() = runTest {
         val engine = ready(this)
         val rejected = mutableListOf<AapCommand>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { engine.settingRejected.collect { rejected += it } }
@@ -53,7 +55,8 @@ class CustomEqEngineTest : BaseTest() {
         engine.send(AapCommand.SetCustomEq(eq)) { }
         advanceTimeBy(4001); runCurrent()
         rejected shouldContain anc
-        rejected shouldContain AapCommand.SetCustomEq(eq)
+        rejected.none { it is AapCommand.SetCustomEq } shouldBe true
+        engine.state.value.customEqUnconfirmed shouldBe eq
         engine.reset()
     }
 
@@ -96,9 +99,9 @@ class CustomEqEngineTest : BaseTest() {
     }
 
     @Test
-    fun `EQ remains queued while both pods are out and gets its own timer on flush`() {
+    fun `EQ sends immediately while NOT_IN_EAR and rejects only when both pods are IN_CASE`() {
         val controller = AapOutboundController(clock)
-        val out = AapPodState().withSetting(
+        val outOfEar = AapPodState().withSetting(
             AapSetting.EarDetection::class,
             AapSetting.EarDetection(
                 AapSetting.EarDetection.PodPlacement.NOT_IN_EAR,
@@ -106,23 +109,25 @@ class CustomEqEngineTest : BaseTest() {
             ),
         )
         val command = AapCommand.SetCustomEq(eq)
-        val queued = controller.onCommandRequested(out, OutboundRuntimeState(), command)
-        queued.commandsToSend shouldBe emptyList()
-        queued.podState.pendingCustomEq shouldBe eq
-        queued.podState.setting<AapSetting.CustomEq>() shouldBe null
-        val inEar = queued.podState.withSetting(
-            AapSetting.EarDetection::class,
-            AapSetting.EarDetection(
-                AapSetting.EarDetection.PodPlacement.IN_EAR,
-                AapSetting.EarDetection.PodPlacement.NOT_IN_EAR,
-            ),
-        )
-        val flushed = controller.onEarDetectionInEar(inEar, queued.runtimeState)
-        flushed.commandsToSend shouldBe listOf(command)
-        flushed.runtimeState.customEqVerification?.command shouldBe command
-        flushed.timerActions shouldContain EngineTimerAction.Start(
+        val sentOutOfEar = controller.onCommandRequested(outOfEar, OutboundRuntimeState(), command)
+        sentOutOfEar.commandsToSend shouldBe listOf(command)
+        sentOutOfEar.podState.pendingCustomEq shouldBe eq
+        sentOutOfEar.runtimeState.customEqVerification?.command shouldBe command
+        sentOutOfEar.timerActions shouldContain EngineTimerAction.Start(
             EngineTimerKey.CustomEqVerification,
             AapOutboundController.VERIFICATION_TIMEOUT_MS,
         )
+
+        val bothInCase = AapPodState().withSetting(
+            AapSetting.EarDetection::class,
+            AapSetting.EarDetection(
+                AapSetting.EarDetection.PodPlacement.IN_CASE,
+                AapSetting.EarDetection.PodPlacement.IN_CASE,
+            ),
+        )
+        val rejectedInCase = controller.onCommandRequested(bothInCase, OutboundRuntimeState(), command)
+        rejectedInCase.commandsToSend shouldBe emptyList()
+        rejectedInCase.rejectedCommand shouldBe command
+        rejectedInCase.podState.pendingCustomEq shouldBe null
     }
 }
