@@ -32,7 +32,18 @@ data class AapPodState(
     val connectResponseStatus: Int? = null,
     /** Parsed Case Info (message type 0x23), if the device responded to a 0x22 probe. */
     val caseInfo: AapCaseInfo? = null,
+    /** Dynamic RTBuddy / RemoteHID 0x17 sensor discovery & packet telemetry for this session. */
+    val sensorDiscovery: SensorDiscoveryState = SensorDiscoveryState(),
 ) {
+    data class SensorDiscoveryState(
+        val motionServiceId: Int? = null,
+        val advertisedServices: Set<Int> = emptySet(),
+        val remoteHidMotionDeviceId: Int = 7,
+        val hasRemoteHidAnnouncement: Boolean = false,
+        val raw0x17Packets: Long = 0,
+        val decodedMotionPackets: Long = 0,
+        val lastAckService: Int? = null,
+    )
     inline fun <reified T : AapSetting> setting(): T? = settings[T::class] as? T
 
     fun withSetting(key: KClass<out AapSetting>, value: AapSetting): AapPodState =

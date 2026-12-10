@@ -45,7 +45,7 @@
     <string name="podtide_section_press_gestures">按键与头部手势</string>
     <string name="podtide_section_sound_battery">声音与电池保护</string>
     <string name="podtide_section_my_devices">我的耳机</string>
-    <string name="podtide_section_notifications">通知与状态栏</string>
+    <string name="podtide_section_notifications">通知</string>
     <string name="podtide_section_appearance">外观与偏好</string>
     <string name="podtide_section_diagnostics">诊断与高级</string>
     <string name="podtide_section_about">关于与支持</string>
@@ -125,4 +125,15 @@
     <string name="widget_heart_rate_unit">次/分</string>
     <string name="widget_heart_rate_measuring">正在测量心率…</string>
     <string name="widget_heart_rate_tap_to_measure">轻点测心率</string>
+    <string name="troubleshooter_xposed_title">蓝牙栈扩展模块</string>
+    <string name="troubleshooter_xposed_status_ready">已生效（%1$s）· 系统蓝牙作用域已就绪</string>
+    <string name="troubleshooter_xposed_status_scope_missing">模块已激活（%1$s），但尚未勾选系统蓝牙作用域。勾选蓝牙作用域后，请开关一次手机蓝牙或重启手机。</string>
+    <string name="troubleshooter_xposed_request_scope">请求勾选蓝牙作用域</string>
+    <string name="troubleshooter_xposed_hfp_guard_title">HFP 通话连接防断保护</string>
+    <string name="troubleshooter_xposed_hfp_guard_body">屏蔽 +XAPL 电池上报协商，防止新固件耳机周期性重连通话通道（不影响 AAP 精准电量显示）。切换后重连耳机生效。</string>
+    <string name="head_preview_diag_title">传感器流诊断</string>
+    <string name="head_preview_diag_copy">复制</string>
+    <string name="head_preview_diag_copied">传感器诊断已复制</string>
+    <string name="podtide_live_battery_connected_only_desc">仅在耳机连接手机时显示通知栏实时电量，断开连接后自动隐藏。</string>
+    <string name="pods_case_label_short">盒</string>
 </resources>

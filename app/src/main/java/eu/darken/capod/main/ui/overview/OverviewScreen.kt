@@ -432,7 +432,6 @@ fun OverviewScreenHost(
                         onShowLiveBatteryInNotificationChanged = { generalVm.setShowLiveBatteryInNotification(it) },
                         onShowConnectedNotificationChanged = { generalVm.setShowConnectedNotification(it) },
                         onKeepNotificationAfterDisconnectChanged = { generalVm.setKeepNotificationAfterDisconnect(it) },
-                        onShowBatteryInStatusBarChanged = { generalVm.setShowBatteryInStatusBar(it) },
                         onHideUnmatchedDevicesChanged = { generalVm.setHideUnmatchedDevices(it) },
                         onThemeModeSelected = { generalVm.setThemeMode(it) },
                         onThemeStyleSelected = { generalVm.setThemeStyle(it) },

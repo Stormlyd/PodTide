@@ -5,63 +5,71 @@
     style="@style/Notification.Container"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:paddingVertical="8dp">
+    android:paddingVertical="4dp">
 
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
+        android:background="@drawable/bg_notif_pod_chip"
         android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="4dp">
 
         <ImageView
             android:id="@+id/headphones_icon"
-            style="@style/PodInfoItemIcon.Notification.Artwork"
-            android:src="@drawable/popup_pro_earbud" />
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:src="@drawable/ic_notif_headphones"
+            android:tint="@color/notification_pod_icon_tint"
+            android:tintMode="src_in" />
 
         <TextView
             android:id="@+id/headphones_label"
             style="@style/PodInfoItemText.Notification"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
+            android:layout_marginStart="6dp"
+            android:textSize="13sp"
             tools:text="AirPods Max" />
 
         <ImageView
             android:id="@+id/headphones_battery_icon"
             style="@style/PodInfoItemIcon.Notification"
-            android:layout_marginStart="12dp"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:layout_marginStart="10dp"
+            android:src="@drawable/ic_baseline_battery_unknown_24"
             android:tint="@color/notification_icon_tint"
-            android:tintMode="src_in"
-            android:src="@drawable/ic_baseline_battery_unknown_24" />
+            android:tintMode="src_in" />
 
         <TextView
             android:id="@+id/headphones_battery_label"
             style="@style/PodInfoItemText.Notification"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
+            android:layout_marginStart="3dp"
+            android:textSize="13sp"
+            android:textStyle="bold"
             tools:text="100%" />
 
         <ImageView
             android:id="@+id/headphones_charging"
-            style="@style/PodInfoItemIcon.Notification"
-            android:layout_width="16dp"
-            android:layout_height="16dp"
+            android:layout_width="14dp"
+            android:layout_height="14dp"
             android:layout_marginStart="2dp"
-            android:tint="@color/notification_icon_tint"
-            android:tintMode="src_in"
-            android:src="@drawable/ic_baseline_power_24" />
+            android:src="@drawable/ic_baseline_power_24"
+            android:tint="@color/notification_charging_tint"
+            android:tintMode="src_in" />
 
         <ImageView
             android:id="@+id/headphones_worn"
-            style="@style/PodInfoItemIcon.Notification"
-            android:layout_width="16dp"
-            android:layout_height="16dp"
+            android:layout_width="14dp"
+            android:layout_height="14dp"
             android:layout_marginStart="2dp"
+            android:src="@drawable/ic_baseline_hearing_24"
             android:tint="@color/notification_icon_tint"
-            android:tintMode="src_in"
-            android:src="@drawable/ic_baseline_hearing_24" />
+            android:tintMode="src_in" />
 
     </LinearLayout>
 </FrameLayout>

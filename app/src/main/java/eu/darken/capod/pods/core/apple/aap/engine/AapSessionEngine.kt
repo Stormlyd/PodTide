@@ -13,6 +13,7 @@ import eu.darken.capod.pods.core.apple.aap.protocol.AapMessage
 import eu.darken.capod.pods.core.apple.aap.protocol.AapMessageType
 import eu.darken.capod.pods.core.apple.aap.protocol.AapPacket
 import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
+import eu.darken.capod.pods.core.apple.aap.protocol.BuddySensorCodec
 import eu.darken.capod.pods.core.apple.aap.protocol.HeadMotionCodec
 import eu.darken.capod.reaction.core.headgesture.HeadMotion
 import eu.darken.capod.reaction.core.headgesture.HeadTrackingSample
@@ -224,19 +225,62 @@ internal class AapSessionEngine(
         }
 
         if (message.commandType == AapMessageType.BUDDY_COMMAND.value) {
-            eu.darken.capod.pods.core.apple.aap.protocol.BuddySensorCodec.decodeHeartRate(message.raw)?.let {
+            val prevDiscovery = _state.value.sensorDiscovery
+            val meta = BuddySensorCodec.observeMetadata(message.raw)
+            var nextDiscovery = prevDiscovery.copy(raw0x17Packets = prevDiscovery.raw0x17Packets + 1)
+            if (meta != null) {
+                val newMotionService = meta.motionServiceId ?: nextDiscovery.motionServiceId
+                val newAdvertised = if (meta.advertisedServices.isNotEmpty()) {
+                    nextDiscovery.advertisedServices + meta.advertisedServices
+                } else {
+                    nextDiscovery.advertisedServices
+                }
+                val newAck = meta.ackServices.lastOrNull() ?: nextDiscovery.lastAckService
+                val newRemoteHidId = meta.remoteHidMotionDeviceId ?: nextDiscovery.remoteHidMotionDeviceId
+                val newHasRemoteHid = nextDiscovery.hasRemoteHidAnnouncement || meta.isRemoteHidFrame
+                if (newMotionService != null && newMotionService != prevDiscovery.motionServiceId) {
+                    log(TAG, INFO) {
+                        "Discovered RTBuddy devmotion6 service=$newMotionService (advertised=$newAdvertised)"
+                    }
+                }
+                nextDiscovery = nextDiscovery.copy(
+                    motionServiceId = newMotionService,
+                    advertisedServices = newAdvertised,
+                    remoteHidMotionDeviceId = newRemoteHidId,
+                    hasRemoteHidAnnouncement = newHasRemoteHid,
+                    lastAckService = newAck,
+                )
+            }
+
+            BuddySensorCodec.decodeHeartRate(message.raw)?.let {
                 _heartRate.tryEmit(HeartRateReport(it, timeSource.elapsedRealtime()))
-                _state.value = _state.value.copy(lastMessageAt = timeSource.now())
+                _state.value = _state.value.copy(
+                    sensorDiscovery = nextDiscovery,
+                    lastMessageAt = timeSource.now(),
+                )
                 return
             }
-            HeadMotionCodec.decodeSample(message.raw, timeSource.elapsedRealtime())?.let {
+            HeadMotionCodec.decodeSample(
+                raw = message.raw,
+                receivedAtMs = timeSource.elapsedRealtime(),
+                expectedMotionService = nextDiscovery.motionServiceId,
+                expectedRemoteHidDeviceId = nextDiscovery.remoteHidMotionDeviceId,
+            )?.let {
                 _headSamples.tryEmit(it)
                 _headMotion.tryEmit(it.motion)
-                _state.value = _state.value.copy(lastMessageAt = timeSource.now())
+                _state.value = _state.value.copy(
+                    sensorDiscovery = nextDiscovery.copy(
+                        decodedMotionPackets = nextDiscovery.decodedMotionPackets + 1,
+                    ),
+                    lastMessageAt = timeSource.now(),
+                )
                 return
             }
             hidTracker.consume(message.payload)
-            _state.value = _state.value.copy(lastMessageAt = timeSource.now())
+            _state.value = _state.value.copy(
+                sensorDiscovery = nextDiscovery,
+                lastMessageAt = timeSource.now(),
+            )
             return
         }
 

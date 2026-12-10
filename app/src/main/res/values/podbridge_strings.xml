@@ -44,7 +44,7 @@
     <string name="podtide_section_press_gestures">Stem Press &amp; Head Gestures</string>
     <string name="podtide_section_sound_battery">Sound &amp; Battery Care</string>
     <string name="podtide_section_my_devices">My Earbuds</string>
-    <string name="podtide_section_notifications">Notifications &amp; Status Bar</string>
+    <string name="podtide_section_notifications">Notifications</string>
     <string name="podtide_section_appearance">Appearance &amp; Preferences</string>
     <string name="podtide_section_diagnostics">Diagnostics &amp; Advanced</string>
     <string name="podtide_section_about">Support &amp; About</string>
@@ -124,4 +124,15 @@
     <string name="widget_heart_rate_unit">BPM</string>
     <string name="widget_heart_rate_measuring">Measuring heart rate…</string>
     <string name="widget_heart_rate_tap_to_measure">Tap to measure</string>
+    <string name="troubleshooter_xposed_title">Bluetooth Stack Extension</string>
+    <string name="troubleshooter_xposed_status_ready">Active (%1$s) · System Bluetooth hook enabled</string>
+    <string name="troubleshooter_xposed_status_scope_missing">Active (%1$s), but system Bluetooth is not in module scope yet. Enable Bluetooth in scope, then toggle Bluetooth off and on.</string>
+    <string name="troubleshooter_xposed_request_scope">Request Bluetooth Scope</string>
+    <string name="troubleshooter_xposed_hfp_guard_title">HFP call-audio disconnect guard</string>
+    <string name="troubleshooter_xposed_hfp_guard_body">Clears +XAPL battery-reporting negotiation to prevent periodic HFP drops on newer earbud firmware (precise AAP battery stays active). Reconnect earbuds after changing.</string>
+    <string name="head_preview_diag_title">Sensor Stream Diagnostics</string>
+    <string name="head_preview_diag_copy">Copy</string>
+    <string name="head_preview_diag_copied">Sensor diagnostics copied</string>
+    <string name="podtide_live_battery_connected_only_desc">Show live earbud and case battery in the notification shade while connected, and hide it automatically when disconnected.</string>
+    <string name="pods_case_label_short">Case</string>
 </resources>

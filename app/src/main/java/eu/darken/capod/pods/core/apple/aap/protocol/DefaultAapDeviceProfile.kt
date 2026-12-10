@@ -19,7 +19,9 @@ class DefaultAapDeviceProfile(
 ) : AapDeviceProfile {
     override val supportsAllowOffOption: Boolean get() = model.features.hasAllowOffOption
     private val sensorSequence = java.util.concurrent.atomic.AtomicInteger(0)
+    private val remoteHidGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     private fun nextSensorSequence(): Int = sensorSequence.getAndUpdate { (it + 1) and Int.MAX_VALUE }
+    private fun nextRemoteHidGeneration(): Int = remoteHidGeneration.incrementAndGet() and 0xFF
 
     companion object {
         /**
@@ -124,6 +126,13 @@ class DefaultAapDeviceProfile(
             command.value.mid.toByte(), command.value.high.toByte(),
         )
         is AapCommand.SetHeadTracking -> BuddySensorCodec.configure(command.service, if (command.enabled) 40_000 else 0, nextSensorSequence())
+        is AapCommand.RequestSensorDescriptors -> BuddySensorCodec.encodeAllDescriptorsRequest()
+        is AapCommand.ConnectRemoteHidHost -> BuddySensorCodec.encodeRemoteHidHostConnect(nextRemoteHidGeneration())
+        is AapCommand.SetRemoteHidHeadTracking -> BuddySensorCodec.encodeRemoteHidInterval(
+            deviceId = command.deviceId,
+            intervalMicros = if (command.enabled) 10_000 else 0,
+            generation = nextRemoteHidGeneration(),
+        )
         is AapCommand.SetHeartRateTracking -> BuddySensorCodec.configure(command.service, if (command.enabled) 1_000_000 else 0, nextSensorSequence())
         is AapCommand.SetAncMode -> buildSettingsMessage(AapControlId.LISTEN_MODE.value, encodeAncMode(command.mode))
         is AapCommand.SetConversationalAwareness -> buildSettingsMessage(AapControlId.CONVERSATION_DETECT.value, encodeAppleBool(command.enabled))

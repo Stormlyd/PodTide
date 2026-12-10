@@ -75,4 +75,34 @@ class AapFailureClassifierTest : BaseTest() {
             sdkInt = 37,
         ) shouldBe AapFailureReason.PEER_REJECTED
     }
+
+    @Test
+    fun `treats Snapdragon Android 14-16 stack as L2CAP-capable when LSPosed Bluetooth hook is active`() {
+        AapFailureClassifier.isStackExpectedL2capCapable(
+            sdkInt = 35,
+            manufacturer = "Xiaomi",
+            displayId = "OS2.0.100",
+            xposedBluetoothHookActive = false,
+        ) shouldBe false
+
+        AapFailureClassifier.isStackExpectedL2capCapable(
+            sdkInt = 35,
+            manufacturer = "Xiaomi",
+            displayId = "OS2.0.100",
+            xposedBluetoothHookActive = true,
+        ) shouldBe true
+
+        // Transient timeout on a hooked Snapdragon phone must NOT trigger permanent STACK_ERTM_UNSUPPORTED circuit-break
+        val timeoutReason = AapFailureClassifier.classify(
+            error = null,
+            attempts = listOf(AapRouteAttempt("ctor6_type_first", true, "connected")),
+            handshakeTimedOut = true,
+            sdkInt = 35,
+            manufacturer = "Xiaomi",
+            displayId = "OS2.0.100",
+            xposedBluetoothHookActive = true,
+        )
+        timeoutReason shouldBe AapFailureReason.HANDSHAKE_TIMEOUT
+        timeoutReason.shouldCircuitBreak shouldBe false
+    }
 }

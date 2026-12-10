@@ -56,4 +56,28 @@ class TroubleShooterViewModelTest : BaseTest() {
         silentType shouldBe TroubleShooterViewModel.BleState.Result.Failure.Type.PHONE
         silent shouldNotBe rejected
     }
+
+    @Test
+    fun `buildAapDiagnostics includes Xposed bridge readiness in redacted report`() {
+        val xposedSnap = eu.darken.capod.xposed.XposedBridgeState.Snapshot(
+            isModuleActive = true,
+            frameworkName = "LSPosed",
+            apiVersion = 101,
+            scopePackages = setOf("com.android.bluetooth"),
+            hfpXaplFixEnabled = true,
+        )
+        val diag = TroubleShooterViewModel.buildAapDiagnostics(
+            devices = emptyList(),
+            diagnostics = emptyMap(),
+            profiles = emptyList(),
+            socketConstructors = listOf("BluetoothSocket(int,boolean,boolean,BluetoothDevice,int,ParcelUuid)"),
+            xposedSnapshot = xposedSnap,
+            apiLevel = 35,
+            release = "15",
+            manufacturer = "QualcommTest",
+            displayId = "AQ3A.250101",
+        )
+        diag.xposedSnapshot shouldBe xposedSnap
+        diag.reportText.contains("Xposed bridge: active=true framework=LSPosed api=101 btInScope=true hfpXaplGuard=true") shouldBe true
+    }
 }

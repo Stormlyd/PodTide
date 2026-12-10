@@ -95,7 +95,11 @@ internal class AapSettingsCoordinator(
     fun optimisticUpdate(baseState: AapPodState, command: AapCommand): AapPodState? {
         val updated: Pair<KClass<out AapSetting>, AapSetting> = when (command) {
             is AapCommand.SetCustomEq -> return null // Only a device echo is observed EQ state.
-            is AapCommand.SetHeadTracking, is AapCommand.SetHeartRateTracking -> return null
+            is AapCommand.SetHeadTracking,
+            AapCommand.RequestSensorDescriptors,
+            AapCommand.ConnectRemoteHidHost,
+            is AapCommand.SetRemoteHidHeadTracking,
+            is AapCommand.SetHeartRateTracking -> return null
             is AapCommand.SetAncMode -> return null
             is AapCommand.SetConversationalAwareness -> {
                 val cur = baseState.setting<AapSetting.ConversationalAwareness>() ?: return null
@@ -191,7 +195,11 @@ internal class AapSettingsCoordinator(
 
     fun verificationFor(command: AapCommand): ((AapPodState) -> Boolean)? = when (command) {
         is AapCommand.SetCustomEq -> { s -> s.setting<AapSetting.CustomEq>() == command.value }
-        is AapCommand.SetHeadTracking, is AapCommand.SetHeartRateTracking -> null
+        is AapCommand.SetHeadTracking,
+        AapCommand.RequestSensorDescriptors,
+        AapCommand.ConnectRemoteHidHost,
+        is AapCommand.SetRemoteHidHeadTracking,
+        is AapCommand.SetHeartRateTracking -> null
         is AapCommand.SetAncMode -> { s -> s.setting<AapSetting.AncMode>()?.current == command.mode }
         is AapCommand.SetAdaptiveAudioNoise -> { s -> s.setting<AapSetting.AdaptiveAudioNoise>()?.level == command.level }
         is AapCommand.SetConversationalAwareness -> { s -> s.setting<AapSetting.ConversationalAwareness>()?.enabled == command.enabled }

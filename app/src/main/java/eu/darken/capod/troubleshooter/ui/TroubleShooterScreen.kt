@@ -28,6 +28,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -63,6 +64,8 @@ fun TroubleShooterScreenHost(vm: TroubleShooterViewModel = hiltViewModel()) {
             onStart = { vm.troubleShootBle() },
             onRetry = { vm.troubleShootBle() },
             onRetryAapAll = { vm.retryAllAapConnections() },
+            onToggleHfpXaplFix = { enabled -> vm.setHfpXaplFixEnabled(enabled) },
+            onRequestXposedScope = { vm.requestXposedBluetoothScope() },
             onNavigateUp = { vm.navUp() },
         )
     }
@@ -75,6 +78,8 @@ fun TroubleShooterScreen(
     onRetry: () -> Unit,
     onNavigateUp: () -> Unit,
     onRetryAapAll: () -> Unit = {},
+    onToggleHfpXaplFix: (Boolean) -> Unit = {},
+    onRequestXposedScope: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -136,6 +141,8 @@ fun TroubleShooterScreen(
                         scope.launch { snackbarHostState.showSnackbar(copiedMessage) }
                     },
                     onRetryAll = onRetryAapAll,
+                    onToggleHfpXaplFix = onToggleHfpXaplFix,
+                    onRequestXposedScope = onRequestXposedScope,
                 )
             }
         }
@@ -147,6 +154,8 @@ private fun AapDiagnosticsCard(
     diagnostics: TroubleShooterViewModel.AapDiagnosticsState,
     onCopyReport: () -> Unit,
     onRetryAll: () -> Unit,
+    onToggleHfpXaplFix: (Boolean) -> Unit = {},
+    onRequestXposedScope: () -> Unit = {},
 ) {
     Card(
         modifier = Modifier
@@ -167,6 +176,71 @@ private fun AapDiagnosticsCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            val xposed = diagnostics.xposedSnapshot
+            if (xposed.isModuleActive) {
+                val frameworkLabel = xposed.frameworkName?.takeIf { it.isNotBlank() } ?: "LSPosed"
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.troubleshooter_xposed_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (xposed.isBluetoothInScope) {
+                                stringResource(R.string.troubleshooter_xposed_status_ready, frameworkLabel)
+                            } else {
+                                stringResource(R.string.troubleshooter_xposed_status_scope_missing, frameworkLabel)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (xposed.isBluetoothInScope) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                        if (!xposed.isBluetoothInScope) {
+                            OutlinedButton(
+                                onClick = onRequestXposedScope,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(text = stringResource(R.string.troubleshooter_xposed_request_scope))
+                            }
+                        }
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.troubleshooter_xposed_hfp_guard_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = stringResource(R.string.troubleshooter_xposed_hfp_guard_body),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = xposed.hfpXaplFixEnabled,
+                                onCheckedChange = onToggleHfpXaplFix,
+                            )
+                        }
+                    }
+                }
+            }
 
             if (diagnostics.devices.isEmpty()) {
                 Text(

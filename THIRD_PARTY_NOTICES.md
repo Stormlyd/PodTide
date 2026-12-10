@@ -16,3 +16,7 @@ The native Apple web SRP primitive in `findmy/core/auth` is adapted from these M
 The independent synthetic compatibility fixture records the pinned source hashes and contains no real account information. The complete MIT texts are included as app assets for future APK packaging. No upstream account SDK or Python runtime is bundled in the Android application.
 
 Google Material Icons: Copyright Google LLC, licensed under the Apache License 2.0. License: [app/src/main/assets/licenses/material-icons-Apache-2.0.txt](app/src/main/assets/licenses/material-icons-Apache-2.0.txt). Source: https://github.com/google/material-design-icons
+
+XZ Embedded (`app/src/main/cpp/xz`): Public Domain / CC0 by Lasse Collin and Igor Pavlov, used solely for read-only `.gnu_debugdata` ELF mini-debuginfo symbol resolution. Source: https://tukaani.org/xz/embedded.html
+
+libxposed (`io.github.libxposed:api` and `io.github.libxposed:service`): Licensed under the Apache License 2.0. Source: https://github.com/libxposed

@@ -12,6 +12,7 @@ apply(plugin = "dagger.hilt.android.plugin")
 
 android {
     compileSdk = projectConfig.compileSdk
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         namespace = projectConfig.packageName
@@ -28,6 +29,29 @@ android {
         buildConfigField("String", "PACKAGENAME", "\"io.github.podbridge.companion\"")
         buildConfigField("String", "VERSION_CODE", "\"${projectConfig.version.code}\"")
         buildConfigField("String", "VERSION_NAME", "\"${projectConfig.version.name}\"")
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf("-DCMAKE_BUILD_TYPE=Release")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Keep libpodtide_bt_hook.so uncompressed and page-aligned in the APK for LSPosed direct load.
+            useLegacyPackaging = false
+        }
     }
 
     // Enable automatic per-app language preferences generation
@@ -196,6 +220,10 @@ dependencies {
     addDataStore()
     addNavigation3()
     addSerialization()
+
+    // Embedded LSPosed module (libxposed API 101): zero impact on non-LSPosed devices.
+    compileOnly("io.github.libxposed:api:101.0.0")
+    implementation("io.github.libxposed:service:101.0.0")
 
     addTesting()
 

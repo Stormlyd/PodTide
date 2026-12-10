@@ -95,4 +95,35 @@ class MonitorNotificationsTest {
         lowestKnownPercent(-1f, -1f) shouldBe null
         lowestKnownPercent(Float.NaN) shouldBe null
     }
+
+    @Test
+    fun `connected battery notification title shows device name and state without duplicating percentages`() {
+        val context = RuntimeEnvironment.getApplication()
+        val notifications = MonitorNotifications(
+            context,
+            context.getSystemService(NotificationManager::class.java),
+            MonitorNotificationViewFactory(context),
+        )
+        val device = mockk<PodDevice>(relaxed = true) {
+            every { label } returns "AirPods 5"
+            every { deviceInfo } returns null
+            every { model } returns eu.darken.capod.pods.core.apple.PodModel.AIRPODS_GEN5
+            every { hasDualPods } returns true
+            every { hasCase } returns true
+            every { hasEarDetection } returns true
+            every { isBeingWorn } returns true
+            every { isHeadsetBeingCharged } returns false
+            every { batteryLeft } returns 0.85f
+            every { batteryCase } returns 0.90f
+            every { batteryRight } returns 0.80f
+        }
+
+        val notification = notifications.getNotification(device)
+        val title = notification.extras.getString(Notification.EXTRA_TITLE).orEmpty()
+        title.contains("AirPods 5") shouldBe true
+        title.contains("85%") shouldBe false
+        title.contains("90%") shouldBe false
+        title.contains("80%") shouldBe false
+        notification.contentView shouldNotBe null
+    }
 }

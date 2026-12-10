@@ -1264,4 +1264,86 @@ fun `matching ANC echo clears pending mode without optimistic current overwrite`
             collector.cancel()
         }
     }
+
+    @Nested
+    inner class DynamicSensorDiscoveryTests {
+
+        @Test
+        fun `early 0x0017 metadata burst populates dynamic devmotion6 service ID and filters motion samples`() =
+            runTest(UnconfinedTestDispatcher()) {
+                val engine = createEngine()
+                engine.startReady(this as TestScope)
+
+                val samples = mutableListOf<eu.darken.capod.reaction.core.headgesture.HeadTrackingSample>()
+                val collector = launch { engine.headSamples.collect { samples += it } }
+
+                // Advertise service=22 as devmotion6 and service=8 as accel3
+                val motionDescName = "devmotion6".toByteArray(Charsets.US_ASCII)
+                val desc22 = byteArrayOf(0x08, 22, 0x12, motionDescName.size.toByte()) + motionDescName
+                val otherDescName = "accel3".toByteArray(Charsets.US_ASCII)
+                val desc8 = byteArrayOf(0x08, 8, 0x12, otherDescName.size.toByte()) + otherDescName
+                val metaProto = byteArrayOf(0x2A, desc8.size.toByte()) + desc8 +
+                    byteArrayOf(0x2A, desc22.size.toByte()) + desc22
+                val metaRaw = byteArrayOf(0x04, 0x00, 0x04, 0x00, 0x17, 0x00, 0x00, 0x00, 0x10, 0x00) +
+                    byteArrayOf(metaProto.size.toByte(), 0) + metaProto
+                engine.processMessage(AapMessage(raw = metaRaw, commandType = 0x0017, payload = metaRaw.copyOfRange(6, metaRaw.size)))
+
+                engine.state.value.sensorDiscovery.motionServiceId shouldBe 22
+                engine.state.value.sensorDiscovery.advertisedServices shouldBe setOf(8, 22)
+                engine.state.value.sensorDiscovery.raw0x17Packets shouldBe 1L
+
+                // Non-matching service 8 with 40B payload must NOT emit head motion once service 22 is discovered
+                val block = ByteArray(40).apply {
+                    this[28] = 0x64 // h = 100
+                    this[30] = 0xC8.toByte() // v = 200
+                }
+                fun buildCmdFrame(serviceId: Int): AapMessage {
+                    val cmd = byteArrayOf(0x08, serviceId.toByte(), 0x1A, block.size.toByte()) + block
+                    val proto = byteArrayOf(0x3A, cmd.size.toByte()) + cmd
+                    val raw = byteArrayOf(0x04, 0x00, 0x04, 0x00, 0x17, 0x00, 0x00, 0x00, 0x10, 0x00) +
+                        byteArrayOf(proto.size.toByte(), 0) + proto
+                    return AapMessage(raw = raw, commandType = 0x0017, payload = raw.copyOfRange(6, raw.size))
+                }
+
+                engine.processMessage(buildCmdFrame(8))
+                samples.shouldBeEmpty()
+                engine.state.value.sensorDiscovery.decodedMotionPackets shouldBe 0L
+
+                engine.processMessage(buildCmdFrame(22))
+                samples.size shouldBe 1
+                samples.single().motion.horizontal shouldBe 100
+                samples.single().motion.vertical shouldBe 200
+                engine.state.value.sensorDiscovery.decodedMotionPackets shouldBe 1L
+
+                collector.cancel()
+            }
+
+        @Test
+        fun `RequestSensorDescriptors and RemoteHID commands bypass ear gating when pods are out of ear`() =
+            runTest(UnconfinedTestDispatcher()) {
+                val bothOut = AapSetting.EarDetection(
+                    primaryPod = AapSetting.EarDetection.PodPlacement.NOT_IN_EAR,
+                    secondaryPod = AapSetting.EarDetection.PodPlacement.NOT_IN_EAR,
+                )
+                val profile = mockProfile {
+                    every { decodeSetting(any()) } returns settingPair(bothOut)
+                }
+                val engine = createEngine(profile)
+                engine.startReady(this as TestScope)
+                engine.processMessage(dummyMessage(commandType = 0x0006))
+
+                val sent = mutableListOf<AapCommand>()
+                engine.send(AapCommand.RequestSensorDescriptors) { sent += it }
+                engine.send(AapCommand.ConnectRemoteHidHost) { sent += it }
+                engine.send(AapCommand.SetRemoteHidHeadTracking(true, 7)) { sent += it }
+                engine.send(AapCommand.SetHeadTracking(true, 22)) { sent += it }
+
+                sent shouldBe listOf(
+                    AapCommand.RequestSensorDescriptors,
+                    AapCommand.ConnectRemoteHidHost,
+                    AapCommand.SetRemoteHidHeadTracking(true, 7),
+                    AapCommand.SetHeadTracking(true, 22),
+                )
+            }
+    }
 }

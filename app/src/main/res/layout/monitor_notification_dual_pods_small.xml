@@ -5,25 +5,31 @@
     style="@style/Notification.Container"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:paddingVertical="8dp">
+    android:paddingVertical="4dp">
 
     <LinearLayout
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
+        <!-- Left AirPod pill -->
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:background="@drawable/bg_notif_pod_chip"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingHorizontal="7dp"
+            android:paddingVertical="4dp">
 
             <ImageView
                 android:id="@+id/pod_left_icon"
-                style="@style/PodInfoItemIcon.Notification.Artwork"
-                android:src="@drawable/popup_pro_earbud" />
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:src="@drawable/ic_notif_airpod_left"
+                android:tint="@color/notification_pod_icon_tint"
+                android:tintMode="src_in" />
 
             <TextView
                 android:id="@+id/pod_left_label"
@@ -31,41 +37,48 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
-                tools:text="100%" />
+                android:textSize="13sp"
+                android:textStyle="bold"
+                tools:text="L 95%" />
 
             <ImageView
                 android:id="@+id/pod_left_charging"
-                style="@style/PodInfoItemIcon.Notification"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
                 android:layout_marginStart="2dp"
-                android:tint="@color/notification_icon_tint"
-                android:tintMode="src_in"
-                android:src="@drawable/ic_baseline_power_24" />
+                android:src="@drawable/ic_baseline_power_24"
+                android:tint="@color/notification_charging_tint"
+                android:tintMode="src_in" />
 
             <ImageView
                 android:id="@+id/pod_left_ear"
-                style="@style/PodInfoItemIcon.Notification"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
                 android:layout_marginStart="2dp"
+                android:src="@drawable/ic_baseline_hearing_24"
                 android:tint="@color/notification_icon_tint"
-                android:tintMode="src_in"
-                android:src="@drawable/ic_baseline_hearing_24" />
+                android:tintMode="src_in" />
         </LinearLayout>
 
+        <!-- Charging Case pill -->
         <LinearLayout
             android:id="@+id/pod_case_container"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="20dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_notif_pod_chip"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingHorizontal="7dp"
+            android:paddingVertical="4dp">
 
             <ImageView
                 android:id="@+id/pod_case_icon"
-                style="@style/PodInfoItemIcon.Notification.Artwork"
-                android:src="@drawable/popup_pro_case" />
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:src="@drawable/ic_notif_airpod_case"
+                android:tint="@color/notification_pod_icon_tint"
+                android:tintMode="src_in" />
 
             <TextView
                 android:id="@+id/pod_case_label"
@@ -73,30 +86,38 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
-                tools:text="100%" />
+                android:textSize="13sp"
+                android:textStyle="bold"
+                tools:text="盒 88%" />
 
             <ImageView
                 android:id="@+id/pod_case_charging"
-                style="@style/PodInfoItemIcon.Notification"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
                 android:layout_marginStart="2dp"
-                android:tint="@color/notification_icon_tint"
-                android:tintMode="src_in"
-                android:src="@drawable/ic_baseline_power_24" />
+                android:src="@drawable/ic_baseline_power_24"
+                android:tint="@color/notification_charging_tint"
+                android:tintMode="src_in" />
         </LinearLayout>
 
+        <!-- Right AirPod pill -->
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="20dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_notif_pod_chip"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingHorizontal="7dp"
+            android:paddingVertical="4dp">
 
             <ImageView
                 android:id="@+id/pod_right_icon"
-                style="@style/PodInfoItemIcon.Notification.Artwork"
-                android:src="@drawable/popup_pro_earbud" />
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:src="@drawable/ic_notif_airpod_right"
+                android:tint="@color/notification_pod_icon_tint"
+                android:tintMode="src_in" />
 
             <TextView
                 android:id="@+id/pod_right_label"
@@ -104,27 +125,27 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
-                tools:text="100%" />
+                android:textSize="13sp"
+                android:textStyle="bold"
+                tools:text="R 92%" />
 
             <ImageView
                 android:id="@+id/pod_right_charging"
-                style="@style/PodInfoItemIcon.Notification"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
                 android:layout_marginStart="2dp"
-                android:tint="@color/notification_icon_tint"
-                android:tintMode="src_in"
-                android:src="@drawable/ic_baseline_power_24" />
+                android:src="@drawable/ic_baseline_power_24"
+                android:tint="@color/notification_charging_tint"
+                android:tintMode="src_in" />
 
             <ImageView
                 android:id="@+id/pod_right_ear"
-                style="@style/PodInfoItemIcon.Notification"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
                 android:layout_marginStart="2dp"
+                android:src="@drawable/ic_baseline_hearing_24"
                 android:tint="@color/notification_icon_tint"
-                android:tintMode="src_in"
-                android:src="@drawable/ic_baseline_hearing_24" />
+                android:tintMode="src_in" />
         </LinearLayout>
 
     </LinearLayout>

@@ -78,6 +78,9 @@ internal class AapOutboundController(
         if (command !is AapCommand.SetDeviceName &&
             command !is AapCommand.SetDynamicEndOfCharge &&
             command !is AapCommand.SetHeadTracking &&
+            command !is AapCommand.RequestSensorDescriptors &&
+            command !is AapCommand.ConnectRemoteHidHost &&
+            command !is AapCommand.SetRemoteHidHeadTracking &&
             command !is AapCommand.SetHeartRateTracking &&
             command !is AapCommand.SetCustomEq
         ) {

@@ -36,28 +36,31 @@ class MonitorNotificationViewFactory @Inject constructor(
         context.packageName,
         R.layout.monitor_notification_dual_pods_small
     ).apply {
-        // Left
+        // Left: crisp theme-adaptive vector logo + compact L badge + percentage
         val leftPercent = device.batteryLeft
-        setImageViewResource(R.id.pod_left_icon, device.leftPodIcon)
-        setTextViewText(R.id.pod_left_label, formatBatteryPercent(context, leftPercent))
+        setImageViewResource(R.id.pod_left_icon, R.drawable.ic_notif_airpod_left)
+        setTextViewText(R.id.pod_left_label, "L ${formatBatteryPercent(context, leftPercent)}")
         val isLeftPodCharging = device.isLeftPodCharging ?: false
         setViewVisibility(R.id.pod_left_charging, if (isLeftPodCharging) View.VISIBLE else View.GONE)
         val isLeftPodInEar = device.isLeftInEar ?: false
         setViewVisibility(R.id.pod_left_ear, if (isLeftPodInEar) View.VISIBLE else View.GONE)
 
-        // Case
-        setViewVisibility(R.id.pod_case_charging, if (device.hasCase) View.VISIBLE else View.GONE)
+        // Case: crisp theme-adaptive vector logo + localized short case tag + percentage
+        setViewVisibility(R.id.pod_case_container, if (device.hasCase) View.VISIBLE else View.GONE)
         if (device.hasCase) {
-            setImageViewResource(R.id.pod_case_icon, device.caseIcon)
+            setImageViewResource(R.id.pod_case_icon, R.drawable.ic_notif_airpod_case)
             val casePercent = device.batteryCase
-            setTextViewText(R.id.pod_case_label, formatBatteryPercent(context, casePercent))
+            val caseTag = context.getString(R.string.pods_case_label_short)
+            setTextViewText(R.id.pod_case_label, "$caseTag ${formatBatteryPercent(context, casePercent)}")
             setViewVisibility(R.id.pod_case_charging, if (device.isCaseCharging == true) View.VISIBLE else View.GONE)
+        } else {
+            setViewVisibility(R.id.pod_case_charging, View.GONE)
         }
 
-        // Right
+        // Right: crisp theme-adaptive vector logo + compact R badge + percentage
         val rightPercent = device.batteryRight
-        setImageViewResource(R.id.pod_right_icon, device.rightPodIcon)
-        setTextViewText(R.id.pod_right_label, formatBatteryPercent(context, rightPercent))
+        setImageViewResource(R.id.pod_right_icon, R.drawable.ic_notif_airpod_right)
+        setTextViewText(R.id.pod_right_label, "R ${formatBatteryPercent(context, rightPercent)}")
         val isRightPodCharging = device.isRightPodCharging ?: false
         setViewVisibility(R.id.pod_right_charging, if (isRightPodCharging) View.VISIBLE else View.GONE)
         val isRightPodInEar = device.isRightInEar ?: false
@@ -70,12 +73,13 @@ class MonitorNotificationViewFactory @Inject constructor(
     ).apply {
         val headsetPercent = device.batteryHeadset
         setTextViewText(R.id.headphones_label, device.getLabel(context))
-        setImageViewResource(R.id.headphones_icon, device.iconRes)
+        setImageViewResource(R.id.headphones_icon, R.drawable.ic_notif_headphones)
         setImageViewResource(R.id.headphones_battery_icon, getBatteryDrawable(headsetPercent))
         setTextViewText(R.id.headphones_battery_label, formatBatteryPercent(context, headsetPercent))
-        if (device.hasEarDetection) {
-            setViewVisibility(R.id.headphones_worn, if (device.isBeingWorn == true) View.VISIBLE else View.GONE)
-        }
+        setViewVisibility(
+            R.id.headphones_worn,
+            if (device.hasEarDetection && device.isBeingWorn == true) View.VISIBLE else View.GONE,
+        )
         setViewVisibility(
             R.id.headphones_charging,
             if (device.isHeadsetBeingCharged == true) View.VISIBLE else View.GONE
@@ -101,7 +105,7 @@ class MonitorNotificationViewFactory @Inject constructor(
     ).apply {
         // Left
         val leftPercent = device.batteryLeft
-        setImageViewResource(R.id.pod_left_icon, device.leftPodIcon)
+        setImageViewResource(R.id.pod_left_icon, R.drawable.ic_notif_airpod_left)
         setProgressBar(R.id.pod_left_progress, 100, percentToInt(leftPercent), false)
         setTextViewText(
             R.id.pod_left_label,
@@ -116,7 +120,7 @@ class MonitorNotificationViewFactory @Inject constructor(
         // Case
         setViewVisibility(R.id.pod_case_container, if (device.hasCase) View.VISIBLE else View.GONE)
         if (device.hasCase) {
-            setImageViewResource(R.id.pod_case_icon, device.caseIcon)
+            setImageViewResource(R.id.pod_case_icon, R.drawable.ic_notif_airpod_case)
             val casePercent = device.batteryCase
             setProgressBar(R.id.pod_case_progress, 100, percentToInt(casePercent), false)
             setTextViewText(
@@ -128,7 +132,7 @@ class MonitorNotificationViewFactory @Inject constructor(
 
         // Right
         val rightPercent = device.batteryRight
-        setImageViewResource(R.id.pod_right_icon, device.rightPodIcon)
+        setImageViewResource(R.id.pod_right_icon, R.drawable.ic_notif_airpod_right)
         setProgressBar(R.id.pod_right_progress, 100, percentToInt(rightPercent), false)
         setTextViewText(
             R.id.pod_right_label,
@@ -147,16 +151,17 @@ class MonitorNotificationViewFactory @Inject constructor(
     ).apply {
         val headsetPercent = device.batteryHeadset
         setTextViewText(R.id.headphones_label, device.getLabel(context))
-        setImageViewResource(R.id.headphones_icon, device.iconRes)
+        setImageViewResource(R.id.headphones_icon, R.drawable.ic_notif_headphones)
         setProgressBar(R.id.headphones_battery_progress, 100, percentToInt(headsetPercent), false)
         setTextViewText(
             R.id.headphones_battery_label,
             formatBatteryPercent(context, headsetPercent) +
                 estimateSuffix(estimate?.headset, device.isHeadsetBeingCharged == true)
         )
-        if (device.hasEarDetection) {
-            setViewVisibility(R.id.headphones_worn, if (device.isBeingWorn == true) View.VISIBLE else View.GONE)
-        }
+        setViewVisibility(
+            R.id.headphones_worn,
+            if (device.hasEarDetection && device.isBeingWorn == true) View.VISIBLE else View.GONE,
+        )
         setViewVisibility(
             R.id.headphones_charging,
             if (device.isHeadsetBeingCharged == true) View.VISIBLE else View.GONE

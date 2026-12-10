@@ -34,6 +34,7 @@ import eu.darken.capod.pods.core.unknown.UnknownSnapshotBle
 import eu.darken.capod.profiles.core.AppleDeviceProfile
 import eu.darken.capod.profiles.core.DeviceProfile
 import eu.darken.capod.profiles.core.DeviceProfilesRepo
+import eu.darken.capod.xposed.XposedBridgeState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
@@ -58,6 +59,7 @@ class TroubleShooterViewModel @Inject constructor(
     private val deviceMonitor: DeviceMonitor,
     private val aapManager: AapConnectionManager,
     private val timeSource: TimeSource,
+    private val xposedBridgeState: XposedBridgeState,
 ) : ViewModel4(dispatcherProvider) {
 
     private val _bleState = MutableStateFlow<BleState>(BleState.Intro())
@@ -90,6 +92,7 @@ class TroubleShooterViewModel @Inject constructor(
         val manufacturer: String,
         val displayId: String,
         val socketConstructors: List<String>,
+        val xposedSnapshot: XposedBridgeState.Snapshot = XposedBridgeState.Snapshot(),
         val devices: List<AapDeviceDiagnosticItem>,
         val reportText: String,
     )
@@ -104,7 +107,8 @@ class TroubleShooterViewModel @Inject constructor(
         deviceMonitor.devices.onStart { emit(emptyList()) },
         aapManager.diagnostics,
         profilesRepo.profiles.onStart { emit(emptyList()) },
-    ) { bleState, devices, diagnostics, profiles ->
+        xposedBridgeState.state,
+    ) { bleState, devices, diagnostics, profiles, xposedSnap ->
         State(
             bleState = bleState,
             aapDiagnostics = buildAapDiagnostics(
@@ -112,9 +116,18 @@ class TroubleShooterViewModel @Inject constructor(
                 diagnostics = diagnostics,
                 profiles = profiles,
                 socketConstructors = socketConstructors,
+                xposedSnapshot = xposedSnap,
             ),
         )
     }.asLiveState()
+
+    fun setHfpXaplFixEnabled(enabled: Boolean) {
+        xposedBridgeState.setHfpXaplFixEnabled(enabled)
+    }
+
+    fun requestXposedBluetoothScope() {
+        xposedBridgeState.requestBluetoothScope()
+    }
 
     fun retryAapConnection(address: BluetoothAddress) {
         log(TAG, INFO) { "retryAapConnection(address=${address.redactedForLogs()})" }
@@ -128,6 +141,7 @@ class TroubleShooterViewModel @Inject constructor(
     }
 
     init {
+        xposedBridgeState.refreshScope()
         _bleState
             .onEach { log(TAG) { "New BLE State: $it" } }
             .launchIn(vmScope)
@@ -470,6 +484,7 @@ class TroubleShooterViewModel @Inject constructor(
             diagnostics: Map<BluetoothAddress, AapDiagnosticSnapshot>,
             profiles: List<DeviceProfile>,
             socketConstructors: List<String>,
+            xposedSnapshot: XposedBridgeState.Snapshot = XposedBridgeState.Snapshot(),
             apiLevel: Int = Build.VERSION.SDK_INT,
             release: String = Build.VERSION.RELEASE.orEmpty(),
             manufacturer: String = Build.MANUFACTURER.orEmpty(),
@@ -507,6 +522,13 @@ class TroubleShooterViewModel @Inject constructor(
             val report = buildString {
                 appendLine("=== PodTide AAP Diagnostics (Redacted) ===")
                 appendLine("System: Android $release (API $apiLevel) | Manufacturer=$manufacturer | Display=$displayId")
+                appendLine(
+                    "Xposed bridge: active=${xposedSnapshot.isModuleActive} " +
+                        "framework=${xposedSnapshot.frameworkName ?: "-"} " +
+                        "api=${xposedSnapshot.apiVersion ?: "-"} " +
+                        "btInScope=${xposedSnapshot.isBluetoothInScope} " +
+                        "hfpXaplGuard=${xposedSnapshot.hfpXaplFixEnabled}"
+                )
                 appendLine("BluetoothSocket constructors (${socketConstructors.size}):")
                 if (socketConstructors.isEmpty()) {
                     appendLine("  (unavailable)")
@@ -550,6 +572,7 @@ class TroubleShooterViewModel @Inject constructor(
                 manufacturer = manufacturer,
                 displayId = displayId,
                 socketConstructors = socketConstructors,
+                xposedSnapshot = xposedSnapshot,
                 devices = items,
                 reportText = report,
             )

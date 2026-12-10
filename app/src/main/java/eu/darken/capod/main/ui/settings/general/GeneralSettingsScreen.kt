@@ -282,10 +282,8 @@ fun GeneralSettingsScreen(
                     subtitle = stringResource(R.string.settings_monitor_idle_notification_description),
                     icon = Icons.TwoTone.Notifications,
                     onClick = { onShowIdleNotificationChanged(!state.showIdleNotification) },
-                    enabled = !state.showLiveBatteryInNotification,
                     trailingContent = {
                         Switch(checked = state.showIdleNotification,
-                            enabled = !state.showLiveBatteryInNotification,
                             onCheckedChange = onShowIdleNotificationChanged,
                             modifier = Modifier.padding(start = 16.dp))
                     },
@@ -294,7 +292,7 @@ fun GeneralSettingsScreen(
             item {
                 SettingsBaseItem(
                     title = stringResource(R.string.settings_monitor_live_battery_label),
-                    subtitle = stringResource(R.string.settings_monitor_live_battery_description),
+                    subtitle = stringResource(R.string.podtide_live_battery_connected_only_desc),
                     icon = Icons.TwoTone.BatteryStd,
                     onClick = { onShowLiveBatteryInNotificationChanged(!state.showLiveBatteryInNotification) },
                     trailingContent = {
@@ -333,23 +331,6 @@ fun GeneralSettingsScreen(
                             checked = state.keepNotificationAfterDisconnect,
                             onCheckedChange = onKeepNotificationAfterDisconnectChanged,
                             enabled = state.showLiveBatteryInNotification && state.showConnectedNotification,
-                            modifier = Modifier.padding(start = 16.dp),
-                        )
-                    },
-                )
-            }
-            item {
-                SettingsBaseItem(
-                    title = stringResource(R.string.settings_monitor_statusbar_battery_label),
-                    subtitle = stringResource(R.string.settings_monitor_statusbar_battery_description),
-                    icon = Icons.TwoTone.BatteryStd,
-                    onClick = { onShowBatteryInStatusBarChanged(!state.showBatteryInStatusBar) },
-                    enabled = state.showLiveBatteryInNotification,
-                    trailingContent = {
-                        Switch(
-                            checked = state.showBatteryInStatusBar,
-                            enabled = state.showLiveBatteryInNotification,
-                            onCheckedChange = onShowBatteryInStatusBarChanged,
                             modifier = Modifier.padding(start = 16.dp),
                         )
                     },

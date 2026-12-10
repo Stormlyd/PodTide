@@ -21,11 +21,14 @@ import eu.darken.capod.common.debug.logging.log
 import eu.darken.capod.common.debug.logging.logTag
 import eu.darken.capod.monitor.core.DeviceMonitor
 import eu.darken.capod.monitor.core.primaryDevice
+import eu.darken.capod.pods.core.apple.PodModel
 import eu.darken.capod.pods.core.apple.aap.AapConnectionManager
 import eu.darken.capod.pods.core.apple.aap.protocol.AapCommand
+import eu.darken.capod.pods.core.apple.aap.protocol.BuddySensorCodec
 import eu.darken.capod.reaction.core.sensors.SensorStreamLease
 import eu.darken.capod.reaction.core.sensors.SensorTarget
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -120,10 +123,24 @@ class HeadGestureController @Inject constructor(
         val phoneState = MutableStateFlow(callState())
         val stream = SensorStreamLease { target, enabled ->
             manager.sendCommand(target.address, AapCommand.SetHeadTracking(enabled, target.service))
+            val remoteHidId = target.remoteHidDeviceId
+            if (remoteHidId != null) {
+                runCatching {
+                    if (enabled) {
+                        manager.sendCommand(target.address, AapCommand.ConnectRemoteHidHost)
+                    }
+                    manager.sendCommand(target.address, AapCommand.SetRemoteHidHeadTracking(enabled, remoteHidId))
+                }.onFailure { e ->
+                    log(tag, WARN) { "RemoteHID head tracking toggle($enabled) failed: $e" }
+                }
+            }
         }
         var detector = HeadGestureDetector()
         var detectorModeEpoch = previewDemand.epoch
         var streamStartedAtMs = Long.MAX_VALUE
+        var lastValidSampleAtMs = 0L
+        var descriptorProbeJob: Job? = null
+        var latestDevice: PodDevice? = null
         var ringingStartedAtMs = Long.MAX_VALUE
         var activeConfig: HeadGestureConfig? = null
         var consumedCall = false
@@ -150,6 +167,22 @@ class HeadGestureController @Inject constructor(
             pendingPreviewGestureAt = 0L
         }
 
+        fun buildDiagnostics(device: PodDevice?, activeService: Int?, remoteHid: Boolean): HeadSensorDiagnosticsUi {
+            val discovery = device?.aap?.sensorDiscovery
+            val discovered = discovery?.motionServiceId?.takeIf { it in 1..127 }
+            val advertised = discovery?.advertisedServices?.filter { it in 1..127 }?.sorted() ?: emptyList()
+            val ack = discovery?.lastAckService?.takeIf { it in 1..127 }
+            return HeadSensorDiagnosticsUi(
+                activeServiceId = activeService?.takeIf { it in 1..127 },
+                discoveredMotionServiceId = discovered,
+                advertisedServices = advertised,
+                lastAckServiceId = ack,
+                remoteHidActive = remoteHid,
+                raw0x17Packets = discovery?.raw0x17Packets ?: 0L,
+                decodedMotionPackets = discovery?.decodedMotionPackets ?: 0L,
+            )
+        }
+
         fun waitingReason(device: PodDevice?, profile: String): Int = when {
             device?.profileId != profile -> R.string.head_preview_choose_primary
             !device.isSystemConnected -> R.string.head_preview_waiting_audio
@@ -169,7 +202,22 @@ class HeadGestureController @Inject constructor(
                 Triple(device, call, request) to calibration
             }.collect { (values, calibration) ->
                     val (device, call, request) = values
+                    latestDevice = device
                     val config = device?.profileId?.let(settings::read)
+                    val discovery = device?.aap?.sensorDiscovery
+                    val discoveredService = discovery?.motionServiceId?.takeIf { it in 1..127 }
+                    val service = discoveredService
+                        ?: eu.darken.capod.reaction.core.heartrate.SensorServices.headMotion(
+                            device?.aap?.deviceInfo?.marketingVersion
+                        )
+                    val useRemoteHid = device?.model == PodModel.AIRPODS_GEN3 ||
+                        discovery?.hasRemoteHidAnnouncement == true
+                    val remoteHidDeviceId = if (useRemoteHid) {
+                        discovery?.remoteHidMotionDeviceId?.takeIf { it in 0..127 }
+                            ?: BuddySensorCodec.DEFAULT_REMOTE_HID_MOTION_DEVICE_ID
+                    } else {
+                        null
+                    }
                     val wantsCalls = config?.calls == true && call == TelephonyManager.CALL_STATE_RINGING && !consumedCall
                     val wantsMedia = config?.media == true && call == TelephonyManager.CALL_STATE_IDLE && previewDemand.mediaAllowed
                     val wantsPreview = request != null && device?.profileId == request.profileId &&
@@ -204,11 +252,19 @@ class HeadGestureController @Inject constructor(
                             posePreview.state.status == HeadPreviewStatus.LIVE -> null
                             else -> R.string.head_preview_waiting_samples
                         }
-                        _preview.update { it.copy(state = if (canPreview) posePreview.state else HeadPreviewState(HeadPreviewStatus.WAITING),
-                            lastSampleAgeMs = if (canPreview) it.lastSampleAgeMs else null, messageRes = reason) }
+                        _preview.update {
+                            it.copy(
+                                state = if (canPreview) posePreview.state else HeadPreviewState(HeadPreviewStatus.WAITING),
+                                lastSampleAgeMs = if (canPreview) it.lastSampleAgeMs else null,
+                                messageRes = reason,
+                                diagnostics = buildDiagnostics(device, if (target != null) service else null, useRemoteHid),
+                            )
+                        }
                     }
-                    val service = eu.darken.capod.reaction.core.heartrate.SensorServices.headMotion(device?.aap?.deviceInfo?.marketingVersion)
-                    if (stream.isReady && stream.target == SensorTarget(target ?: "", service) && config == activeConfig && call == trackingCallState) return@collect
+                    val desiredTarget = SensorTarget(target ?: "", service, remoteHidDeviceId)
+                    if (stream.isReady && stream.target == desiredTarget && config == activeConfig && call == trackingCallState) return@collect
+                    descriptorProbeJob?.cancel()
+                    descriptorProbeJob = null
                     streamStartedAtMs = Long.MAX_VALUE
                     stream.stop()
                     actionPose.stop()
@@ -218,10 +274,24 @@ class HeadGestureController @Inject constructor(
                     detector = HeadGestureDetector(config?.threshold ?: 1_000)
                     resetMediaCombo()
                     if (target != null) {
+                        val nextTarget = SensorTarget(target, service, remoteHidDeviceId)
                         try {
                             streamStartedAtMs = SystemClock.elapsedRealtime()
                             actionPose.start(streamStartedAtMs)
-                            stream.start(SensorTarget(target, service))
+                            stream.start(nextTarget)
+                            if (discoveredService == null && !useRemoteHid) {
+                                val startedAtSnapshot = streamStartedAtMs
+                                descriptorProbeJob = launch {
+                                    delay(DESCRIPTOR_PROBE_DELAY_MS)
+                                    if (stream.isReady && stream.target == nextTarget && lastValidSampleAtMs <= startedAtSnapshot) {
+                                        runCatching {
+                                            manager.sendCommand(nextTarget.address, AapCommand.RequestSensorDescriptors)
+                                        }.onFailure { e ->
+                                            log(tag, WARN) { "Sensor descriptor probe failed: $e" }
+                                        }
+                                    }
+                                }
+                            }
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (e: Exception) {
                             log(tag, WARN) { "Tracking start failed: $e" }
@@ -241,6 +311,7 @@ class HeadGestureController @Inject constructor(
                 if (!stream.isReady || address != stream.target?.address) return@collect
                 val now = SystemClock.elapsedRealtime()
                 if (sample.receivedAtMs <= streamStartedAtMs || sample.receivedAtMs > now || now - sample.receivedAtMs >= 2_000) return@collect
+                lastValidSampleAtMs = sample.receivedAtMs
                 val call = if (phoneState.value == -1) refreshPhoneState() else phoneState.value
                 val request = previewDemand.request.value
                 if (previewDemand.epoch != detectorModeEpoch) {
@@ -296,7 +367,13 @@ class HeadGestureController @Inject constructor(
                         shakes = old.shakes + if (gesture == HeadGesture.SHAKE) 1 else 0,
                         doubleNods = old.doubleNods + if (completedDouble == HeadGesture.NOD) 1 else 0,
                         doubleShakes = old.doubleShakes + if (completedDouble == HeadGesture.SHAKE) 1 else 0,
-                        comboProgress = comboHint ?: old.comboProgress) }
+                        comboProgress = comboHint ?: old.comboProgress,
+                        diagnostics = buildDiagnostics(
+                            latestDevice,
+                            stream.target?.service,
+                            stream.target?.remoteHidDeviceId != null,
+                        ),
+                    ) }
                     if (gesture != null && _preview.value.soundEnabled && previewDemand.request.value?.token == request.token) {
                         if (completedDouble != null) feedback.playConfirm() else feedback.play()
                     }
@@ -355,6 +432,8 @@ class HeadGestureController @Inject constructor(
             awaitCancellation()
         } finally {
             withContext(NonCancellable) {
+                descriptorProbeJob?.cancel()
+                descriptorProbeJob = null
                 posePreview.stop()
                 lastPreviewReceivedAt = null
                 val ownedToken = previewToken
@@ -388,5 +467,9 @@ class HeadGestureController @Inject constructor(
                 } else error("Call decline requires Android 9 or newer")
             }
         }
+    }
+
+    companion object {
+        internal const val DESCRIPTOR_PROBE_DELAY_MS = 1_200L
     }
 }

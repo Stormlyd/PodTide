@@ -161,14 +161,16 @@ class PopUpCollectionLifetimeTest {
         } finally { service.onDestroy(); runCurrent() }
     }
 
-    @Test fun `switching live battery off cancels retained extra and switching on resumes real battery`() = runTest {
+    @Test fun `switching live battery off cancels retained extra and switching on shows battery only while connected`() = runTest {
         val type = AapPodState.BatteryType.LEFT
-        fun withBattery(value: Float) = device.copy(aap = AapPodState(batteries = mapOf(type to AapPodState.Battery(type, value, AapPodState.ChargingState.NOT_CHARGING))))
+        fun withBattery(value: Float) = device.copy(
+            isSystemConnected = true,
+            aap = AapPodState(batteries = mapOf(type to AapPodState.Battery(type, value, AapPodState.ChargingState.NOT_CHARGING))),
+        )
         notificationDevice.value = withBattery(0.8f)
         liveBattery.value = true
-        extraNotification.value = true
-        keepAfterDisconnect.value = true
-        statusBarBattery.value = true
+        extraNotification.value = false
+        keepAfterDisconnect.value = false
         val service = service()
         val primary = mutableListOf<Notification>()
         val connected = mutableListOf<Notification>()
@@ -177,30 +179,47 @@ class PopUpCollectionLifetimeTest {
         try {
             service.onStartCommand(MonitorService.intent(context), 0, 1)
             runCurrent()
+            // Connected with extraNotification=false: primary shows custom battery view without duplicating % in title
+            org.junit.Assert.assertNotNull(primary.last().contentView)
+            org.junit.Assert.assertFalse(primary.last().extras.getString(Notification.EXTRA_TITLE).orEmpty().contains("80%"))
+
+            // Disconnected (cached / nearby BLE only, not connected): primary hides battery view immediately
+            notificationDevice.value = device.copy(isSystemConnected = false, aap = null)
+            testScheduler.advanceTimeBy(1500); runCurrent()
+            assertNull(primary.last().contentView)
+            assertEquals(context.getString(R.string.monitor_notification_running), primary.last().extras.getString(Notification.EXTRA_TEXT))
+
+            // Extra notification enabled + keepAfterDisconnect: primary stays generic while connected slot holds battery card
+            extraNotification.value = true
+            keepAfterDisconnect.value = true
+            notificationDevice.value = withBattery(0.8f)
+            testScheduler.advanceTimeBy(1500); runCurrent()
             assertEquals(1, connected.size)
-            assertTrue(primary.last().extras.getString(Notification.EXTRA_TITLE).orEmpty().contains("80"))
+            assertNull(primary.last().contentView)
+            org.junit.Assert.assertNotNull(connected.last().contentView)
             assertEquals(1, notificationDevice.subscriptionCount.value)
             assertEquals(1, estimates.subscriptionCount.value)
+            io.mockk.clearMocks(service.notificationManager, answers = false, recordedCalls = true, childMocks = false)
+
             notificationDevice.value = null
             testScheduler.advanceTimeBy(1500); runCurrent()
             verify(exactly = 0) { service.notificationManager.cancel(2) }
+
             liveBattery.value = false
             runCurrent()
-            verify { service.notificationManager.cancel(2) }
+            verify(atLeast = 1) { service.notificationManager.cancel(2) }
             assertEquals(1, notificationDevice.subscriptionCount.value)
             assertEquals(0, estimates.subscriptionCount.value)
             assertEquals(context.getString(R.string.monitor_notification_running), primary.last().extras.getString(Notification.EXTRA_TEXT))
+
             val count = primary.size
             notificationDevice.value = withBattery(0.17f)
             testScheduler.advanceTimeBy(1500); runCurrent()
-            assertEquals(count, primary.size)
+            assertEquals(count + 1, primary.size) // generic connected status transition only
             liveBattery.value = true
             runCurrent()
             assertEquals(2, connected.size)
-            assertTrue(primary.last().extras.getString(Notification.EXTRA_TITLE).orEmpty().contains("17"))
-            assertTrue(extraNotification.value)
-            assertTrue(keepAfterDisconnect.value)
-            assertTrue(statusBarBattery.value)
+            org.junit.Assert.assertNotNull(connected.last().contentView)
         } finally { service.onDestroy(); runCurrent() }
     }
 

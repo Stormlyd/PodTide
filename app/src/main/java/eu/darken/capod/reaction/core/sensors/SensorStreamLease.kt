@@ -6,7 +6,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-data class SensorTarget(val address: String, val service: Int)
+data class SensorTarget(
+    val address: String,
+    val service: Int,
+    val remoteHidDeviceId: Int? = null,
+)
 
 class SensorStreamLease(private val send: suspend (SensorTarget, Boolean) -> Unit) {
     var target: SensorTarget? = null; private set

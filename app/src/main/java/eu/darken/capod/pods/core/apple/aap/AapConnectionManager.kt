@@ -15,6 +15,7 @@ import eu.darken.capod.pods.core.apple.aap.protocol.ConversationAwarenessEvent
 import eu.darken.capod.pods.core.apple.aap.protocol.KeyExchangeResult
 import eu.darken.capod.pods.core.apple.aap.protocol.StemPressEvent
 import eu.darken.capod.reaction.core.headgesture.HeadMotion
+import eu.darken.capod.xposed.XposedBridgeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -43,7 +44,18 @@ class AapConnectionManager @Inject constructor(
     private val socketFactory: L2capSocketFactory,
     @AppScope private val scope: CoroutineScope,
     private val timeSource: TimeSource,
+    private val xposedBridgeState: XposedBridgeState,
 ) {
+    internal constructor(
+        socketFactory: L2capSocketFactory,
+        scope: CoroutineScope,
+        timeSource: TimeSource,
+    ) : this(
+        socketFactory = socketFactory,
+        scope = scope,
+        timeSource = timeSource,
+        xposedBridgeState = XposedBridgeState(registerOnStartup = false),
+    )
     companion object {
         private val TAG = logTag("AAP", "Manager")
     }
@@ -173,7 +185,13 @@ class AapConnectionManager @Inject constructor(
         intentionalDisconnects.remove(address)
 
         val profile = AapDeviceProfile.forModel(model)
-        val connection = AapConnection(device, profile, socketFactory, timeSource = timeSource)
+        val connection = AapConnection(
+            device = device,
+            profile = profile,
+            socketFactory = socketFactory,
+            timeSource = timeSource,
+            xposedBluetoothHookActive = { xposedBridgeState.state.value.isBluetoothHookReady },
+        )
         connections[address] = connection
 
         try {

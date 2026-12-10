@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="notification_icon_tint">#EEEEEE</color>
+    <color name="notification_pod_icon_tint">#F5F5F7</color>
+    <color name="notification_charging_tint">#30D158</color>
+    <color name="notification_badge_bg">#24FFFFFF</color>
 </resources>

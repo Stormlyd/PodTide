@@ -7,3 +7,8 @@
 -keep class androidx.work.** { <init>(...); }
 # Play Core KTX references this compile-time-only GMS annotation not on the runtime classpath
 -dontwarn com.google.android.gms.common.annotation.NoNullnessRewrite
+
+# Embedded LSPosed module & JNI entry points (loaded reflectively via META-INF/xposed/*)
+-keep class eu.darken.capod.xposed.** { *; }
+-keep class io.github.libxposed.** { *; }
+-dontwarn io.github.libxposed.**

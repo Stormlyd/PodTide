@@ -58,13 +58,16 @@ internal object AapFailureClassifier {
 
     /**
      * Whether the current Android ROM is known to carry the AOSP L2CAP Basic-Mode fix for
-     * PSM 0x1001 (Android 17+, ColorOS 16 / SDK 36 on OPPO/OnePlus/realme, or Pixel A16 QPR3+).
+     * PSM 0x1001 (Android 17+, ColorOS 16 / SDK 36 on OPPO/OnePlus/realme, Pixel A16 QPR3+, or
+     * when PodTide's embedded LSPosed Bluetooth hook is active).
      */
     fun isStackExpectedL2capCapable(
         sdkInt: Int = Build.VERSION.SDK_INT,
         manufacturer: String = Build.MANUFACTURER.orEmpty(),
         displayId: String = Build.DISPLAY.orEmpty(),
+        xposedBluetoothHookActive: Boolean = false,
     ): Boolean {
+        if (xposedBluetoothHookActive) return true
         if (sdkInt >= 37) return true
         if (sdkInt == 36) {
             val m = manufacturer.lowercase()
@@ -95,10 +98,11 @@ internal object AapFailureClassifier {
         sdkInt: Int = Build.VERSION.SDK_INT,
         manufacturer: String = Build.MANUFACTURER.orEmpty(),
         displayId: String = Build.DISPLAY.orEmpty(),
+        xposedBluetoothHookActive: Boolean = false,
     ): AapFailureReason {
         if (peerRejected) return AapFailureReason.PEER_REJECTED
         if (handshakeTimedOut) {
-            return if (!isStackExpectedL2capCapable(sdkInt, manufacturer, displayId)) {
+            return if (!isStackExpectedL2capCapable(sdkInt, manufacturer, displayId, xposedBluetoothHookActive)) {
                 AapFailureReason.STACK_ERTM_UNSUPPORTED
             } else {
                 AapFailureReason.HANDSHAKE_TIMEOUT
@@ -127,7 +131,7 @@ internal object AapFailureClassifier {
             return AapFailureReason.REFLECTION_BLOCKED
         }
 
-        val stackCapable = isStackExpectedL2capCapable(sdkInt, manufacturer, displayId)
+        val stackCapable = isStackExpectedL2capCapable(sdkInt, manufacturer, displayId, xposedBluetoothHookActive)
         val sawEof = outcomes.any { it == "eof_on_first_read" }
         val sawConnectIo = outcomes.any { it == "connect_io_error" } || error is IOException
 

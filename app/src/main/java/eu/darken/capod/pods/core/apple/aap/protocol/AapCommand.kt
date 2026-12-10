@@ -7,7 +7,15 @@ package eu.darken.capod.pods.core.apple.aap.protocol
 sealed class AapCommand {
     data class SetCustomEq(val value: AapSetting.CustomEq) : AapCommand()
     data class SetHeadTracking(val enabled: Boolean, val service: Int = 14) : AapCommand() {
-        init { require(service in setOf(14, 16)) }
+        init { require(service in 1..127) }
+    }
+    data object RequestSensorDescriptors : AapCommand()
+    data object ConnectRemoteHidHost : AapCommand()
+    data class SetRemoteHidHeadTracking(
+        val enabled: Boolean,
+        val deviceId: Int = BuddySensorCodec.DEFAULT_REMOTE_HID_MOTION_DEVICE_ID,
+    ) : AapCommand() {
+        init { require(deviceId in 0..127) }
     }
     data class SetHeartRateTracking(val enabled: Boolean, val service: Int) : AapCommand() {
         init { require(service in setOf(19, 84)) }

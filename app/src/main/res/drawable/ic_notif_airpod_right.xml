@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Right AirPod silhouette facing left, with acoustic mesh cutout for crisp 20dp legibility -->
+    <path
+        android:fillColor="@android:color/white"
+        android:fillType="evenOdd"
+        android:pathData="M12.5,3 C15.5,3 17.6,5.4 17.6,9.2 L17.6,20.2 C17.6,21.5 16.5,22.5 15.2,22.5 C13.9,22.5 12.8,21.5 12.8,20.2 L12.8,14.6 L11.4,14.6 C7.5,14.6 4.5,12.4 4.5,9.2 C4.5,5.8 7.8,3 12.5,3 Z M9.2,7.4 A1.4,2.0 0 1,0 9.2,11.4 A1.4,2.0 0 1,0 9.2,7.4 Z" />
+</vector>

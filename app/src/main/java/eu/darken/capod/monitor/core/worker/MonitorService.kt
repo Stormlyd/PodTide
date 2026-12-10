@@ -289,7 +289,7 @@ class MonitorService : Service() {
         latestNotificationSettings = NotificationSettings(
             useExtraNotification = generalSettings.showLiveBatteryInNotification.flow.first() && generalSettings.useExtraMonitorNotification.flow.first(),
             keepAfterDisconnect = generalSettings.keepConnectedNotificationAfterDisconnect.flow.first(),
-            showBatteryInStatusBar = generalSettings.showBatteryInStatusBar.flow.first(),
+            showIdleNotification = generalSettings.showIdleMonitorNotification.flow.first(),
         )
 
         val permissionsMissingOnStart = permissionTool.missingScanPermissions.first()
@@ -306,12 +306,12 @@ class MonitorService : Service() {
         val notificationSettingsFlow = combine(
             generalSettings.useExtraMonitorNotification.flow,
             generalSettings.keepConnectedNotificationAfterDisconnect.flow,
-            generalSettings.showBatteryInStatusBar.flow,
-        ) { useExtra, keepAfter, batteryIcon ->
+            generalSettings.showIdleMonitorNotification.flow,
+        ) { useExtra, keepAfter, showIdle ->
             NotificationSettings(
                 useExtraNotification = useExtra,
                 keepAfterDisconnect = keepAfter,
-                showBatteryInStatusBar = batteryIcon,
+                showIdleNotification = showIdle,
             )
         }
 
@@ -324,7 +324,11 @@ class MonitorService : Service() {
                     ) { connected, visible -> connected to visible }
                         .distinctUntilChanged()
                         .onEach { (connected, visible) ->
-                            latestNotificationSettings = NotificationSettings(false, false)
+                            latestNotificationSettings = NotificationSettings(
+                                useExtraNotification = false,
+                                keepAfterDisconnect = false,
+                                showIdleNotification = visible,
+                            )
                             postPrimaryNotification(notifications.getGenericNotification(isConnected = connected, quiet = !visible))
                             notificationManager.cancel(MonitorNotifications.NOTIFICATION_ID_CONNECTED)
                         }
@@ -333,19 +337,37 @@ class MonitorService : Service() {
                     combine(deviceFlow, notificationSettingsFlow, batteryEstimator.estimates) { currentDevice, settings, estimates ->
                         NotificationInput(currentDevice, settings, currentDevice?.let { estimates.estimateFor(it) })
                     }.distinctUntilChangedBy { input ->
-                        Triple(input.device?.toNotificationKey(), input.settings,
-                            input.device?.let { input.estimate?.displayKey(it) })
+                        Triple(
+                            input.device?.toNotificationKey(),
+                            input.settings,
+                            input.device?.let { input.estimate?.displayKey(it) },
+                        )
                     }.onEach { (currentDevice, settings, estimate) ->
                         latestNotificationSettings = settings
-                        postPrimaryNotification(notifications.getNotification(
-                            currentDevice, estimate = estimate, showHint = settings.useExtraNotification,
-                            showBatteryInStatusBar = settings.showBatteryInStatusBar,
-                        ))
+                        val isConnected = currentDevice?.isConnectedForNotification() == true
+                        // Only show earbud battery in the notification while earbuds are actually connected.
+                        // When extra notification is enabled, keep the primary FGS notification generic so
+                        // two battery cards are never displayed at the same time.
+                        if (isConnected && !settings.useExtraNotification) {
+                            postPrimaryNotification(
+                                notifications.getNotification(
+                                    podDevice = currentDevice,
+                                    estimate = estimate,
+                                    showHint = false,
+                                )
+                            )
+                        } else {
+                            postPrimaryNotification(
+                                notifications.getGenericNotification(
+                                    isConnected = isConnected,
+                                    quiet = !settings.showIdleNotification,
+                                )
+                            )
+                        }
                         when (val action = decideExtraNotificationAction(currentDevice, settings)) {
                             is ExtraNotificationAction.Post -> notificationManager.notify(
                                 MonitorNotifications.NOTIFICATION_ID_CONNECTED,
-                                notifications.getNotificationConnected(action.device, estimate,
-                                    showBatteryInStatusBar = settings.showBatteryInStatusBar),
+                                notifications.getNotificationConnected(action.device, estimate),
                             )
                             ExtraNotificationAction.Cancel -> notificationManager.cancel(MonitorNotifications.NOTIFICATION_ID_CONNECTED)
                             ExtraNotificationAction.KeepExisting -> Unit
@@ -694,8 +716,11 @@ internal data class NotificationInput(
 private data class NotificationDeviceKey(
     val profileId: String?,
     val label: String?,
+    val deviceName: String?,
     val model: PodModel,
     val isLive: Boolean,
+    val isSystemConnected: Boolean,
+    val isAapConnected: Boolean,
     val hasDualPods: Boolean,
     val hasCase: Boolean,
     val hasEarDetection: Boolean,
@@ -720,8 +745,11 @@ private data class NotificationDeviceKey(
 private fun PodDevice.toNotificationKey(): NotificationDeviceKey = NotificationDeviceKey(
     profileId = profileId,
     label = label,
+    deviceName = deviceInfo?.name,
     model = model,
     isLive = isLive,
+    isSystemConnected = isSystemConnected,
+    isAapConnected = isAapConnected,
     hasDualPods = hasDualPods,
     hasCase = hasCase,
     hasEarDetection = hasEarDetection,
@@ -743,10 +771,12 @@ private fun PodDevice.toNotificationKey(): NotificationDeviceKey = NotificationD
     caseIcon = caseIcon,
 )
 
+internal fun PodDevice.isConnectedForNotification(): Boolean = isSystemConnected || isAapConnected
+
 internal data class NotificationSettings(
     val useExtraNotification: Boolean,
     val keepAfterDisconnect: Boolean,
-    val showBatteryInStatusBar: Boolean = false,
+    val showIdleNotification: Boolean = true,
 )
 
 internal sealed interface ExtraNotificationAction {
@@ -760,7 +790,7 @@ internal fun decideExtraNotificationAction(
     settings: NotificationSettings,
 ): ExtraNotificationAction = when {
     !settings.useExtraNotification -> ExtraNotificationAction.Cancel
-    device != null && device.isLive -> ExtraNotificationAction.Post(device)
+    device != null && device.isConnectedForNotification() -> ExtraNotificationAction.Post(device)
     settings.keepAfterDisconnect -> ExtraNotificationAction.KeepExisting
     else -> ExtraNotificationAction.Cancel
 }

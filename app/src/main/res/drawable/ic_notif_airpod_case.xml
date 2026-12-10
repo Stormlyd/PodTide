@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Rounded AirPods charging case with lid seam and status LED cutout -->
+    <path
+        android:fillColor="@android:color/white"
+        android:fillType="evenOdd"
+        android:pathData="M7.5,4 L16.5,4 C19.5,4 21.5,6.0 21.5,9.0 L21.5,15.5 C21.5,18.5 19.5,20.5 16.5,20.5 L7.5,20.5 C4.5,20.5 2.5,18.5 2.5,15.5 L2.5,9.0 C2.5,6.0 4.5,4 7.5,4 Z M2.5,10.0 L21.5,10.0 L21.5,11.4 L2.5,11.4 Z M12.0,13.6 A1.2,1.2 0 1,0 12.0,16.0 A1.2,1.2 0 1,0 12.0,13.6 Z" />
+</vector>

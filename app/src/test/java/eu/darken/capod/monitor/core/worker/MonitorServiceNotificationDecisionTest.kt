@@ -9,7 +9,13 @@ import testhelpers.BaseTest
 
 class MonitorServiceNotificationDecisionTest : BaseTest() {
 
-    private fun device(isLive: Boolean): PodDevice = mockk {
+    private fun device(
+        isSystemConnected: Boolean,
+        isAapConnected: Boolean = false,
+        isLive: Boolean = isSystemConnected || isAapConnected,
+    ): PodDevice = mockk {
+        every { this@mockk.isSystemConnected } returns isSystemConnected
+        every { this@mockk.isAapConnected } returns isAapConnected
         every { this@mockk.isLive } returns isLive
     }
 
@@ -25,40 +31,41 @@ class MonitorServiceNotificationDecisionTest : BaseTest() {
     }
 
     @Test
-    fun `extra off, live device - cancel`() {
-        decideExtraNotificationAction(device(isLive = true), settings(useExtra = false, keepAfter = false)) shouldBe
+    fun `extra off, connected device - cancel`() {
+        decideExtraNotificationAction(device(isSystemConnected = true), settings(useExtra = false, keepAfter = false)) shouldBe
             ExtraNotificationAction.Cancel
     }
 
     @Test
-    fun `extra off, cached-only device, keepAfter true - cancel (extra off wins)`() {
-        decideExtraNotificationAction(device(isLive = false), settings(useExtra = false, keepAfter = true)) shouldBe
+    fun `extra off, disconnected device, keepAfter true - cancel (extra off wins)`() {
+        decideExtraNotificationAction(device(isSystemConnected = false), settings(useExtra = false, keepAfter = true)) shouldBe
             ExtraNotificationAction.Cancel
     }
 
     @Test
-    fun `extra on, live device, keepAfter false - post`() {
-        val live = device(isLive = true)
-        decideExtraNotificationAction(live, settings(useExtra = true, keepAfter = false)) shouldBe
-            ExtraNotificationAction.Post(live)
+    fun `extra on, connected device, keepAfter false - post`() {
+        val connected = device(isSystemConnected = true)
+        decideExtraNotificationAction(connected, settings(useExtra = true, keepAfter = false)) shouldBe
+            ExtraNotificationAction.Post(connected)
     }
 
     @Test
-    fun `extra on, live device, keepAfter true - post`() {
-        val live = device(isLive = true)
-        decideExtraNotificationAction(live, settings(useExtra = true, keepAfter = true)) shouldBe
-            ExtraNotificationAction.Post(live)
+    fun `extra on, aap-connected device, keepAfter true - post`() {
+        val connected = device(isSystemConnected = false, isAapConnected = true)
+        decideExtraNotificationAction(connected, settings(useExtra = true, keepAfter = true)) shouldBe
+            ExtraNotificationAction.Post(connected)
     }
 
     @Test
-    fun `extra on, cached-only device, keepAfter false - cancel`() {
-        decideExtraNotificationAction(device(isLive = false), settings(useExtra = true, keepAfter = false)) shouldBe
+    fun `extra on, nearby BLE-only disconnected device, keepAfter false - cancel`() {
+        val nearbyDisconnected = device(isSystemConnected = false, isAapConnected = false, isLive = true)
+        decideExtraNotificationAction(nearbyDisconnected, settings(useExtra = true, keepAfter = false)) shouldBe
             ExtraNotificationAction.Cancel
     }
 
     @Test
-    fun `extra on, cached-only device, keepAfter true - keep existing`() {
-        decideExtraNotificationAction(device(isLive = false), settings(useExtra = true, keepAfter = true)) shouldBe
+    fun `extra on, disconnected device, keepAfter true - keep existing`() {
+        decideExtraNotificationAction(device(isSystemConnected = false), settings(useExtra = true, keepAfter = true)) shouldBe
             ExtraNotificationAction.KeepExisting
     }
 

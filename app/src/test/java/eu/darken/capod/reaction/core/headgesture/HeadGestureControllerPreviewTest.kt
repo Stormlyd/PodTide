@@ -377,4 +377,58 @@ class HeadGestureControllerPreviewTest {
         second.cancelAndJoin()
         org.junit.Assert.assertEquals(listOf(true, false, true, false), writes)
     }
+
+    @Test fun `missing metadata triggers RequestSensorDescriptors after silence and switches to discovered service`() = runTest(StandardTestDispatcher()) {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val sentCommands = mutableListOf<AapCommand>()
+        coEvery { manager.sendCommand(any(), any()) } answers {
+            sentCommands += secondArg<AapCommand>()
+            Unit
+        }
+
+        val job = controller.monitor().launchIn(backgroundScope)
+        runCurrent()
+        // Initial start falls back to SensorServices.headMotion -> 16
+        org.junit.Assert.assertEquals(listOf<AapCommand>(AapCommand.SetHeadTracking(true, 16)), sentCommands)
+
+        // After 1.2s of zero samples with no discovered metadata, controller probes descriptors once
+        testScheduler.advanceTimeBy(1_250L)
+        runCurrent()
+        org.junit.Assert.assertEquals(
+            listOf<AapCommand>(
+                AapCommand.SetHeadTracking(true, 16),
+                AapCommand.RequestSensorDescriptors,
+            ),
+            sentCommands,
+        )
+
+        // When AirPods 5 responds with devmotion6 on dynamic service 22, controller cleanly stops 16 and starts 22
+        val aapWithService22 = eu.darken.capod.pods.core.apple.aap.AapPodState(
+            connectionState = eu.darken.capod.pods.core.apple.aap.AapPodState.ConnectionState.READY,
+            sensorDiscovery = eu.darken.capod.pods.core.apple.aap.AapPodState.SensorDiscoveryState(
+                motionServiceId = 22,
+                advertisedServices = setOf(8, 22),
+            ),
+        )
+        devices.value = listOf(mockk<PodDevice>(relaxed = true) {
+            every { profileId } returns "p"
+            every { address } returns "AA:BB:CC:DD:EE:FF"
+            every { isAapReady } returns true
+            every { isSystemConnected } returns true
+            every { isEitherPodInEar } returns true
+            every { aap } returns aapWithService22
+        })
+        runCurrent()
+
+        org.junit.Assert.assertEquals(
+            listOf<AapCommand>(
+                AapCommand.SetHeadTracking(true, 16),
+                AapCommand.RequestSensorDescriptors,
+                AapCommand.SetHeadTracking(false, 16),
+                AapCommand.SetHeadTracking(true, 22),
+            ),
+            sentCommands,
+        )
+        job.cancelAndJoin()
+    }
 }

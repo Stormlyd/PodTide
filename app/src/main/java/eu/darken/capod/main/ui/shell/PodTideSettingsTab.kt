@@ -114,7 +114,7 @@ fun PodTideSettingsTab(
     onShowLiveBatteryInNotificationChanged: (Boolean) -> Unit,
     onShowConnectedNotificationChanged: (Boolean) -> Unit,
     onKeepNotificationAfterDisconnectChanged: (Boolean) -> Unit,
-    onShowBatteryInStatusBarChanged: (Boolean) -> Unit,
+    onShowBatteryInStatusBarChanged: (Boolean) -> Unit = {},
     onHideUnmatchedDevicesChanged: (Boolean) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
     onThemeStyleSelected: (ThemeStyle) -> Unit,
@@ -279,29 +279,28 @@ fun PodTideSettingsTab(
             }
         }
 
-        // ── Group 2: Notifications & Status Bar ───────────────────────────────
+        // ── Group 2: Notifications ────────────────────────────────────────────
         if (generalState != null) {
             item(key = "group_notifications") {
                 AppleGroupedSection(title = stringResource(R.string.podtide_section_notifications)) {
                     AppleSwitchRow(
                         title = stringResource(R.string.settings_monitor_live_battery_label),
-                        subtitle = stringResource(R.string.settings_monitor_live_battery_description),
+                        subtitle = stringResource(R.string.podtide_live_battery_connected_only_desc),
                         checked = generalState.showLiveBatteryInNotification,
                         onCheckedChange = onShowLiveBatteryInNotificationChanged,
                         icon = Icons.Rounded.BatteryStd,
                         iconBackground = palette.signalGreen,
                     )
-                    if (!generalState.showLiveBatteryInNotification) {
-                        AppleInsetDivider()
-                        AppleSwitchRow(
-                            title = stringResource(R.string.settings_monitor_idle_notification_label),
-                            subtitle = stringResource(R.string.settings_monitor_idle_notification_description),
-                            checked = generalState.showIdleNotification,
-                            onCheckedChange = onShowIdleNotificationChanged,
-                            icon = Icons.Rounded.Notifications,
-                            iconBackground = palette.slateBadge,
-                        )
-                    } else {
+                    AppleInsetDivider()
+                    AppleSwitchRow(
+                        title = stringResource(R.string.settings_monitor_idle_notification_label),
+                        subtitle = stringResource(R.string.settings_monitor_idle_notification_description),
+                        checked = generalState.showIdleNotification,
+                        onCheckedChange = onShowIdleNotificationChanged,
+                        icon = Icons.Rounded.Notifications,
+                        iconBackground = palette.slateBadge,
+                    )
+                    if (generalState.showLiveBatteryInNotification) {
                         AppleInsetDivider()
                         AppleSwitchRow(
                             title = stringResource(R.string.settings_monitor_connected_notification_label),
@@ -322,15 +321,6 @@ fun PodTideSettingsTab(
                                 iconBackground = palette.amber,
                             )
                         }
-                        AppleInsetDivider()
-                        AppleSwitchRow(
-                            title = stringResource(R.string.settings_monitor_statusbar_battery_label),
-                            subtitle = stringResource(R.string.settings_monitor_statusbar_battery_description),
-                            checked = generalState.showBatteryInStatusBar,
-                            onCheckedChange = onShowBatteryInStatusBarChanged,
-                            icon = Icons.Rounded.BatteryStd,
-                            iconBackground = palette.accent,
-                        )
                     }
                 }
             }

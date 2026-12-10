@@ -106,35 +106,15 @@ class MonitorNotifications @Inject constructor(
                 else -> context.getString(R.string.pods_case_unknown_state)
             }
 
-            val batteryText = when {
-                device.hasDualPods -> {
-                    val left = formatBatteryPercent(context, device.batteryLeft)
-                    val right = formatBatteryPercent(context, device.batteryRight)
-                    if (device.hasCase) {
-                        val case = formatBatteryPercent(context, device.batteryCase)
-                        "$left $case $right"
-                    } else {
-                        "$left $right"
-                    }
-                }
-
-                device.model != PodModel.UNKNOWN -> {
-                    val headset = formatBatteryPercent(context, device.batteryHeadset)
-                    if (device.hasCase) {
-                        val case = formatBatteryPercent(context, device.batteryCase)
-                        "$headset $case"
-                    } else {
-                        headset
-                    }
-                }
-
-                else -> "?"
-            }
+            val deviceTitle = device.deviceInfo?.name?.takeIf { it.isNotBlank() }
+                ?: device.label?.takeIf { it.isNotBlank() }
+                ?: device.getLabel(context)
+            val headerTitle = "$deviceTitle · $stateText"
 
             setStyle(NotificationCompat.DecoratedCustomViewStyle())
             setCustomContentView(notificationViewFactory.createContentView(device))
             setCustomBigContentView(notificationViewFactory.createBigContentView(device, estimate))
-            setContentTitle("$batteryText ~ $stateText")
+            setContentTitle(headerTitle)
             setSubText(null)
             val batteryIcon = if (showBatteryInStatusBar) {
                 device.statusBarBatteryPercent()?.let { batteryIcon(it) }
@@ -147,7 +127,7 @@ class MonitorNotifications @Inject constructor(
                 baseBuilder(channelId).apply {
                     setStyle(NotificationCompat.DecoratedCustomViewStyle())
                     setCustomContentView(notificationViewFactory.createContentView(device))
-                    setContentTitle("$batteryText ~ $stateText")
+                    setContentTitle(headerTitle)
                     batteryIcon?.let { setSmallIcon(it) }
                 }.build()
             )

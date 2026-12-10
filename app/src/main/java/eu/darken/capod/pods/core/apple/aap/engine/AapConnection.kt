@@ -72,6 +72,7 @@ internal class AapConnection(
     private val handshakeStepDelayMs: Long = DEFAULT_HANDSHAKE_STEP_DELAY_MS,
     private val resubscribeDelayMs: Long = DEFAULT_RESUBSCRIBE_DELAY_MS,
     private val postReadyEqUnlockDelayMs: Long = DEFAULT_POST_READY_EQ_UNLOCK_DELAY_MS,
+    private val xposedBluetoothHookActive: () -> Boolean = { false },
 ) {
 
     data class TransportDiagnostics(
@@ -642,6 +643,7 @@ internal class AapConnection(
             attempts = attempts,
             peerRejected = peerRejected,
             handshakeTimedOut = handshakeTimedOut,
+            xposedBluetoothHookActive = xposedBluetoothHookActive(),
         )
         diagnostics = TransportDiagnostics(
             failureReason = reason,
