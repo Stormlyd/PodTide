@@ -427,6 +427,43 @@ class PopUpReactionLogicTest : BaseTest() {
             reaction.isSameRound(null) shouldBe false
         }
 
+        @Test
+        fun `stale open broadcast after lid close does not trigger a new popup while a fresh reopen does`() {
+            val openBroadcastTime = timeSource.now()
+            reaction.throttleCasePopUps(device(DualApplePods.LidState.OPEN))
+                .shouldBeInstanceOf<PopUpReaction.Event.PopupShow>()
+
+            timeSource.advanceBy(Duration.ofSeconds(11))
+            reaction.throttleCasePopUps(device(DualApplePods.LidState.CLOSED))
+                .shouldBeInstanceOf<PopUpReaction.Event.PopupHide>()
+
+            // Stale cached OPEN broadcast predating the close (age > freshness window) must NOT re-pop.
+            timeSource.advanceBy(Duration.ofSeconds(5))
+            val staleOpen = mockDevice(
+                lid = DualApplePods.LidState.OPEN,
+                clock = timeSource,
+                lastSeen = openBroadcastTime,
+            )
+            reaction.throttleCasePopUps(staleOpen) shouldBe null
+
+            // Genuine fresh OPEN broadcast after close triggers cleanly again.
+            val freshReopen = device(DualApplePods.LidState.OPEN)
+            reaction.throttleCasePopUps(freshReopen)
+                .shouldBeInstanceOf<PopUpReaction.Event.PopupShow>()
+        }
+
+        @Test
+        fun `already shown connection does not re-popup during sustained connection or AAP rebuild`() {
+            reaction.evaluateConnectionPopUp(
+                hasConnectedDevice = true,
+                hasPodDevice = true,
+                hasAlreadyShown = true,
+                broadcastAge = Duration.ofSeconds(1),
+                connectionAge = Duration.ofSeconds(2),
+                isCaseSealed = false,
+            ).shouldShow shouldBe false
+        }
+
         private fun device(lid: DualApplePods.LidState?) =
             mockDevice(lid = lid, clock = timeSource, lastSeen = timeSource.now())
     }

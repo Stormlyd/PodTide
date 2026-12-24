@@ -12,6 +12,7 @@ sealed class AncWidgetRenderState {
     @get:ColorInt abstract val resolvedBgColor: Int
     @get:ColorInt abstract val resolvedTextColor: Int
     @get:ColorInt abstract val resolvedIconColor: Int
+    abstract val profileId: String?
 
     data class Active(
         override val theme: WidgetTheme,
@@ -23,6 +24,7 @@ sealed class AncWidgetRenderState {
         val modes: List<ModeItem>,
         val deviceLabel: String?,
         val layout: AncLayout,
+        override val profileId: String? = null,
     ) : AncWidgetRenderState()
 
     data class Message(
@@ -32,6 +34,7 @@ sealed class AncWidgetRenderState {
         @ColorInt override val resolvedIconColor: Int,
         val primaryText: String,
         val secondaryText: String? = null,
+        override val profileId: String? = null,
     ) : AncWidgetRenderState()
 
     companion object {

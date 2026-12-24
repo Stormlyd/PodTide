@@ -4,6 +4,7 @@ import android.bluetooth.BluetoothDevice
 import eu.darken.capod.common.bluetooth.BluetoothDevice2
 import eu.darken.capod.common.bluetooth.BluetoothManager2
 import eu.darken.capod.common.bluetooth.l2cap.HiddenApiBypass
+import eu.darken.capod.common.bluetooth.redactedForLogs
 import eu.darken.capod.common.debug.logging.Logging.Priority.INFO
 import eu.darken.capod.common.debug.logging.Logging.Priority.VERBOSE
 import eu.darken.capod.common.debug.logging.Logging.Priority.WARN
@@ -14,6 +15,8 @@ import eu.darken.capod.pods.core.apple.PodModel
 import eu.darken.capod.pods.core.apple.aap.AapConnectionManager
 import eu.darken.capod.pods.core.apple.aap.AapFailureReason
 import eu.darken.capod.pods.core.apple.aap.AapPodState
+import eu.darken.capod.pods.core.apple.aap.AapRebuildRequest
+import eu.darken.capod.pods.core.apple.aap.AapRenewReason
 import eu.darken.capod.profiles.core.AppleDeviceProfile
 import eu.darken.capod.profiles.core.DeviceProfile
 import eu.darken.capod.profiles.core.DeviceProfilesRepo
@@ -86,6 +89,7 @@ class AapAutoConnect private constructor(
     private val lastFailureReasons = ConcurrentHashMap<String, AapFailureReason>()
     private val circuitBroken = ConcurrentHashMap<String, Boolean>()
     private val manualRetryPending = ConcurrentHashMap<String, Boolean>()
+    private val pendingRebuilds = ConcurrentHashMap<String, AapRebuildRequest>()
     private val manualRetryVersion = MutableStateFlow(0L)
 
     private fun latestFailureReason(address: String): AapFailureReason =
@@ -120,6 +124,7 @@ class AapAutoConnect private constructor(
         recoveryDriver(),
         penaltyTracker(),
         manualRetryTracker(),
+        rebuildRequestTracker(),
         correctModelOnDeviceInfo(),
     )
 
@@ -133,14 +138,41 @@ class AapAutoConnect private constructor(
 
     private fun manualRetryTracker(): Flow<Unit> = channelFlow<Unit> {
         aapManager.retryRequests.collect { address ->
-            log(TAG, INFO) { "Manual AAP retry triggered for $address — clearing penalties & circuit breaker" }
+            log(TAG, INFO) { "Manual AAP retry triggered for ${address.redactedForLogs()} — clearing penalties & circuit breaker" }
             preReadyFailures.remove(address)
             lastFailureReasons.remove(address)
             circuitBroken.remove(address)
+            pendingRebuilds.remove(address)
             manualRetryPending[address] = true
             manualRetryVersion.value += 1
         }
     }.setupCommonEventHandlers(TAG) { "manualRetry" }
+
+    private fun rebuildRequestsFlow(): Flow<AapRebuildRequest> =
+        runCatching { aapManager.rebuildRequests }.getOrElse { flowOf() }
+
+    private fun rebuildRequestTracker(): Flow<Unit> = channelFlow<Unit> {
+        rebuildRequestsFlow().collect { request ->
+            val currentSessionId = aapManager.allStates.value[request.address]?.telemetry?.sessionId ?: 0L
+            if (request.sourceSessionId > 0L && currentSessionId > 0L && currentSessionId != request.sourceSessionId) {
+                log(TAG, VERBOSE) {
+                    "Ignoring stale AAP rebuild request for ${request.address.redactedForLogs()} " +
+                        "(reqSession=${request.sourceSessionId}, curSession=$currentSessionId)"
+                }
+                return@collect
+            }
+            log(TAG, INFO) {
+                "Scheduling serialized AAP-only rebuild for ${request.address.redactedForLogs()} (reason=${request.reason})"
+            }
+            if (request.reason == AapRenewReason.USER) {
+                preReadyFailures.remove(request.address)
+                lastFailureReasons.remove(request.address)
+                circuitBroken.remove(request.address)
+            }
+            pendingRebuilds[request.address] = request
+            manualRetryVersion.value += 1
+        }
+    }.setupCommonEventHandlers(TAG) { "rebuildRequests" }
 
     private fun audioConnectedFlow(): Flow<Set<String>?> =
         runCatching { bluetoothManager.audioConnectedAddresses }.getOrElse { flowOf(null) }
@@ -174,23 +206,30 @@ class AapAutoConnect private constructor(
 
                 val connected = profileConnected + aclKeepAlive
 
-                // Fresh system connection clears prior circuit breakers & penalties.
+                // Fresh system connection clears prior circuit breakers, penalties, and auto-rebuild budgets.
                 (connected - lastConnected).forEach { address ->
                     preReadyFailures.remove(address)
                     lastFailureReasons.remove(address)
                     circuitBroken.remove(address)
+                    pendingRebuilds.remove(address)
+                    runCatching { aapManager.resetRenewBudget(address) }
                     aapManager.clearDiagnostics(address)
+                }
+                // System disconnect cancels any stale pending rebuilds for that address.
+                (lastConnected - connected).forEach { address ->
+                    pendingRebuilds.remove(address)
                 }
                 lastConnected = connected
 
                 val targets = input.profiles
                     .filter { profile ->
                         val address = profile.address
+                        val hasPendingRebuild = address != null && pendingRebuilds.containsKey(address)
                         !address.isNullOrBlank() &&
                             address in profileConnected &&
                             address in bonded &&
-                            circuitBroken[address] != true &&
-                            input.states[address]?.connectionState != AapPodState.ConnectionState.READY
+                            (circuitBroken[address] != true || hasPendingRebuild) &&
+                            (input.states[address]?.connectionState != AapPodState.ConnectionState.READY || hasPendingRebuild)
                     }
                     .associateBy { it.address!! }
 
@@ -198,7 +237,15 @@ class AapAutoConnect private constructor(
                     jobs.remove(address)?.cancel()
                 }
                 targets.forEach { (address, profile) ->
-                    if (jobs[address]?.isActive != true) {
+                    val rebuildReq = pendingRebuilds.remove(address)
+                    if (rebuildReq != null) {
+                        // Serialize per-device: cancel any active recovery job before executing the rebuild.
+                        jobs.remove(address)?.cancel()
+                        val device = bonded[address] ?: return@forEach
+                        jobs[address] = launch {
+                            performSerializedRebuild(address, profile, device, rebuildReq)
+                        }
+                    } else if (jobs[address]?.isActive != true) {
                         val device = bonded[address] ?: return@forEach
                         val skipGrace = manualRetryPending.remove(address) == true
                         jobs[address] = launch { recover(address, profile, device, skipInitialGrace = skipGrace) }
@@ -213,18 +260,46 @@ class AapAutoConnect private constructor(
 
     private fun penaltyTracker(): Flow<Unit> = channelFlow<Unit> {
         aapManager.disconnectEvents.collect { event ->
-            if (event.wasEverReady) {
+            val diag = aapManager.diagnostics.value[event.address]
+            if (diag?.sessionTaken == true) {
+                lastFailureReasons[event.address] = AapFailureReason.CHANNEL_CONTENTION
+                // Keep TAKEN bounded: if auto-rebuild wasn't granted, trip circuit breaker cleanly.
+                val hasPending = pendingRebuilds.containsKey(event.address)
+                if (!hasPending) {
+                    val failures = preReadyFailures.merge(event.address, 1, Int::plus) ?: 1
+                    if (failures >= MAX_CONTENTION_ROUNDS) {
+                        circuitBroken[event.address] = true
+                        aapManager.updateCircuitBreakerState(event.address, failures, circuitBroken = true)
+                    }
+                }
+            } else if (event.wasEverReady) {
                 preReadyFailures.remove(event.address)
                 lastFailureReasons.remove(event.address)
                 circuitBroken.remove(event.address)
             } else {
-                if (event.failureReason != AapFailureReason.NONE) {
-                    lastFailureReasons[event.address] = event.failureReason
+                val reason = diag?.failureReason ?: AapFailureReason.NONE
+                if (reason != AapFailureReason.NONE) {
+                    lastFailureReasons[event.address] = reason
                 }
                 preReadyFailures.merge(event.address, 1, Int::plus)
             }
         }
     }.setupCommonEventHandlers(TAG) { "penalties" }
+
+    private suspend fun performSerializedRebuild(
+        address: String,
+        profile: DeviceProfile,
+        bonded: BluetoothDevice2,
+        request: AapRebuildRequest,
+    ) {
+        if (request.reason == AapRenewReason.TAKEN) {
+            // Brief courtesy pause so an OEM service doing an initial battery read finishes without tug-of-war.
+            delay(TAKEN_REBUILD_DELAY_MS)
+        }
+        // Only tear down the AAP L2CAP socket — NEVER disconnect Classic BT audio or change audio output.
+        runCatching { aapManager.disconnect(address) }
+        recover(address, profile, bonded, skipInitialGrace = true)
+    }
 
     private suspend fun awaitAudioSettled(address: String) {
         if (audioSettlingGraceMs <= 0L && hfpOnlyGraceMs <= 0L) return
@@ -416,6 +491,9 @@ class AapAutoConnect private constructor(
 
         /** Extra wait when only HFP is connected so A2DP can finish establishing first. */
         internal const val HFP_ONLY_GRACE_MS = 3_000L
+
+        /** Courtesy delay before taking back an AAP channel after a SessionTaken (0x0002) frame. */
+        internal const val TAKEN_REBUILD_DELAY_MS = 1_500L
 
         /**
          * Safely invokes hidden `BluetoothDevice.isConnected()` (ACL link status).

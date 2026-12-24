@@ -4,6 +4,7 @@ import android.app.Activity
 import dagger.hilt.android.lifecycle.HiltViewModel
 import eu.darken.capod.common.TimeSource
 import eu.darken.capod.common.bluetooth.BluetoothManager2
+import eu.darken.capod.common.bluetooth.redactedForLogs
 import eu.darken.capod.common.coroutine.DispatcherProvider
 import eu.darken.capod.common.datastore.value
 import eu.darken.capod.common.debug.Bugs
@@ -30,6 +31,8 @@ import eu.darken.capod.monitor.core.battery.estimateFor
 import eu.darken.capod.monitor.core.podDeviceTierComparator
 import eu.darken.capod.monitor.core.worker.MonitorControl
 import eu.darken.capod.pods.core.apple.aap.AapConnectionManager
+import eu.darken.capod.pods.core.apple.aap.AapPodState
+import eu.darken.capod.pods.core.apple.aap.AapRenewReason
 import eu.darken.capod.pods.core.apple.aap.protocol.AapCommand
 import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
 import eu.darken.capod.profiles.core.DeviceProfile
@@ -74,9 +77,13 @@ class OverviewViewModel @Inject constructor(
     sealed interface Event {
         data object OffModeRejectedByDevice : Event
         data object AncModeNotConfirmedByDevice : Event
+        data object AncChannelUnresponsive : Event
     }
 
     val events = SingleEventFlow<Event>()
+
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing = _isRefreshing
 
     init {
         launch {
@@ -86,9 +93,14 @@ class OverviewViewModel @Inject constructor(
         }
         launch {
             // OFF has its own, more specific message via offRejectedEvents.
-            aapManager.settingRejectedEvents.collect { (_, command) ->
+            aapManager.settingRejectedEvents.collect { (address, command) ->
                 if (command is AapCommand.SetAncMode && command.mode != AapSetting.AncMode.Value.OFF) {
-                    events.tryEmit(Event.AncModeNotConfirmedByDevice)
+                    val outcome = aapManager.allStates.value[address]?.lastAncOutcome
+                    if (outcome == AapPodState.ControlOutcome.CHANNEL_UNRESPONSIVE) {
+                        events.tryEmit(Event.AncChannelUnresponsive)
+                    } else {
+                        events.tryEmit(Event.AncModeNotConfirmedByDevice)
+                    }
                 }
             }
         }
@@ -549,8 +561,18 @@ class OverviewViewModel @Inject constructor(
 
     fun retryAapConnection(device: PodDevice) {
         val address = device.address ?: return
-        log(TAG, INFO) { "retryAapConnection(address=$address)" }
-        aapManager.retryConnect(address)
+        log(TAG, INFO) { "retryAapConnection(address=${address.redactedForLogs()}, ready=${device.isAapReady})" }
+        launch {
+            _isRefreshing.value = true
+            try {
+                if (device.isAapReady && !device.hasFreshEarbudBattery) {
+                    deviceMonitor.requestForegroundBatterySupplement()
+                }
+                aapManager.probeOrRefresh(address, AapRenewReason.USER)
+            } finally {
+                _isRefreshing.value = false
+            }
+        }
     }
 
     fun setAdaptiveNoise(device: PodDevice, level: Int) {

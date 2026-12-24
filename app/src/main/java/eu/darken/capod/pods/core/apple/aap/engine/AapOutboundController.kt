@@ -8,12 +8,15 @@ import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
 internal data class VerificationState(
     val command: AapCommand,
     val attempt: Int = 0,
+    val requestId: Long = 0L,
+    val inboundPacketsAtStart: Long = 0L,
 )
 
 internal data class OutboundRuntimeState(
     val pendingCommands: List<AapCommand> = emptyList(),
     val verification: VerificationState? = null,
     val customEqVerification: VerificationState? = null,
+    val nextRequestId: Long = 1L,
 )
 
 internal data class OutboundDecision(
@@ -23,10 +26,11 @@ internal data class OutboundDecision(
     val timerActions: List<EngineTimerAction> = emptyList(),
     val logs: List<String> = emptyList(),
     val rejectedCommand: AapCommand? = null,
+    val shouldProbeChannel: Boolean = false,
 )
 
 internal class AapOutboundController(
-    timeSource: TimeSource,
+    private val timeSource: TimeSource,
     private val supportsAllowOffOption: Boolean = false,
 ) {
 
@@ -60,6 +64,28 @@ internal class AapOutboundController(
         runtimeState: OutboundRuntimeState,
         command: AapCommand,
     ): OutboundDecision {
+        // Deduplicate repeated in-flight taps targeting the exact same ANC mode or Custom EQ value.
+        if (command is AapCommand.SetAncMode &&
+            podState.pendingAncMode == command.mode &&
+            runtimeState.verification?.command == command
+        ) {
+            return OutboundDecision(
+                podState = podState,
+                runtimeState = runtimeState,
+                logs = listOf("Deduplicated in-flight SetAncMode(${command.mode})"),
+            )
+        }
+        if (command is AapCommand.SetCustomEq &&
+            podState.pendingCustomEq == command.value &&
+            runtimeState.customEqVerification?.command == command
+        ) {
+            return OutboundDecision(
+                podState = podState,
+                runtimeState = runtimeState,
+                logs = listOf("Deduplicated in-flight SetCustomEq(${command.value})"),
+            )
+        }
+
         // Custom EQ (0x63) bypasses the silent ear-gating queue (matches LibrePods / podlink / PairFree / MagicPodsCore).
         // Only reject explicitly when both buds are confirmed IN_CASE.
         if (command is AapCommand.SetCustomEq) {
@@ -101,6 +127,9 @@ internal class AapOutboundController(
 
         var updatedPodState = podState
         var updatedRuntimeState = runtimeState
+        val requestId = updatedRuntimeState.nextRequestId
+        updatedRuntimeState = updatedRuntimeState.copy(nextRequestId = requestId + 1)
+
         if (command is AapCommand.SetAncMode || command is AapCommand.SetCustomEq) {
             val result = coordinator.removeFromQueue(runtimeState.pendingCommands, command::class)
             updatedPodState = applyPendingSnapshot(
@@ -108,6 +137,12 @@ internal class AapOutboundController(
                 result.snapshot,
                 if (command is AapCommand.SetAncMode) command.mode else updatedPodState.pendingAncMode,
             )
+            if (command is AapCommand.SetAncMode) {
+                updatedPodState = updatedPodState.copy(
+                    ancRequestRevision = updatedPodState.ancRequestRevision + 1,
+                    lastAncOutcome = null,
+                )
+            }
             if (command is AapCommand.SetCustomEq) {
                 updatedPodState = updatedPodState.copy(pendingCustomEq = command.value, customEqUnconfirmed = null)
             }
@@ -118,17 +153,29 @@ internal class AapOutboundController(
 
         val commandsToSend = expandAllowOffUnlock(updatedPodState, command)
         val verificationCheck = coordinator.verificationFor(command)
+        val packetsNow = podState.telemetry.inboundPacketCount
         return OutboundDecision(
             podState = updatedPodState,
             runtimeState = updatedRuntimeState.copy(
                 verification = if (command is AapCommand.SetCustomEq) {
                     updatedRuntimeState.verification
                 } else {
-                    verificationCheck?.let { VerificationState(command = command, attempt = 0) }
-                        ?: updatedRuntimeState.verification
+                    verificationCheck?.let {
+                        VerificationState(
+                            command = command,
+                            attempt = 0,
+                            requestId = requestId,
+                            inboundPacketsAtStart = packetsNow,
+                        )
+                    } ?: updatedRuntimeState.verification
                 },
                 customEqVerification = if (command is AapCommand.SetCustomEq) {
-                    VerificationState(command = command)
+                    VerificationState(
+                        command = command,
+                        attempt = 0,
+                        requestId = requestId,
+                        inboundPacketsAtStart = packetsNow,
+                    )
                 } else {
                     updatedRuntimeState.customEqVerification
                 },
@@ -200,10 +247,11 @@ internal class AapOutboundController(
         observedKey: kotlin.reflect.KClass<out AapSetting>,
     ): OutboundDecision {
         if (observedKey == AapSetting.CustomEq::class) {
+            val reportedEq = podState.setting<AapSetting.CustomEq>() ?: return OutboundDecision(podState, runtimeState)
             val eqVerification = runtimeState.customEqVerification
             if (eqVerification == null) {
                 val lateTarget = podState.customEqUnconfirmed ?: return OutboundDecision(podState, runtimeState)
-                if (podState.setting<AapSetting.CustomEq>() != lateTarget) {
+                if (!reportedEq.matchesExact(lateTarget)) {
                     return OutboundDecision(podState, runtimeState)
                 }
                 return OutboundDecision(
@@ -214,8 +262,9 @@ internal class AapOutboundController(
                     runtimeState = runtimeState,
                 )
             }
-            val check = coordinator.verificationFor(eqVerification.command) ?: return OutboundDecision(podState, runtimeState)
-            if (!check(podState)) return OutboundDecision(podState, runtimeState)
+            val eqTarget = (eqVerification.command as? AapCommand.SetCustomEq)?.value
+                ?: return OutboundDecision(podState, runtimeState)
+            if (!reportedEq.matchesExact(eqTarget)) return OutboundDecision(podState, runtimeState)
             return OutboundDecision(
                 podState = clearPendingForCommand(podState, eqVerification.command).copy(
                     customEqConfirmationRevision = podState.customEqConfirmationRevision + 1,
@@ -227,11 +276,15 @@ internal class AapOutboundController(
         }
         val verification = runtimeState.verification ?: return OutboundDecision(podState, runtimeState)
         if (verification.command !is AapCommand.SetAncMode) return OutboundDecision(podState, runtimeState)
+        if (observedKey != AapSetting.AncMode::class) return OutboundDecision(podState, runtimeState)
         val check = coordinator.verificationFor(verification.command)
             ?: return OutboundDecision(podState, runtimeState)
         if (!check(podState)) return OutboundDecision(podState, runtimeState)
         return OutboundDecision(
-            podState = clearPendingForCommand(podState, verification.command),
+            podState = clearPendingForCommand(podState, verification.command).copy(
+                lastAncOutcome = AapPodState.ControlOutcome.CONFIRMED,
+                lastAncOutcomeAt = timeSource.now(),
+            ),
             runtimeState = runtimeState.copy(verification = null),
             timerActions = listOf(EngineTimerAction.Cancel(EngineTimerKey.Verification)),
         )
@@ -250,7 +303,16 @@ internal class AapOutboundController(
 
         if (check(podState)) {
             return OutboundDecision(
-                podState = clearPendingForCommand(podState, verification.command),
+                podState = clearPendingForCommand(podState, verification.command).let { s ->
+                    if (verification.command is AapCommand.SetAncMode) {
+                        s.copy(
+                            lastAncOutcome = AapPodState.ControlOutcome.CONFIRMED,
+                            lastAncOutcomeAt = timeSource.now(),
+                        )
+                    } else {
+                        s
+                    }
+                },
                 runtimeState = runtimeState.copy(verification = null),
             )
         }
@@ -274,11 +336,26 @@ internal class AapOutboundController(
             )
         }
 
+        val channelSilent = podState.telemetry.inboundPacketCount <= verification.inboundPacketsAtStart
+        val outcome = when {
+            verification.command !is AapCommand.SetAncMode -> null
+            channelSilent -> AapPodState.ControlOutcome.CHANNEL_UNRESPONSIVE
+            verification.command.mode == AapSetting.AncMode.Value.OFF -> AapPodState.ControlOutcome.REJECTED
+            else -> AapPodState.ControlOutcome.UNCONFIRMED
+        }
+        val cleared = clearPendingForCommand(podState, verification.command).let { s ->
+            if (outcome != null) {
+                s.copy(lastAncOutcome = outcome, lastAncOutcomeAt = timeSource.now())
+            } else {
+                s
+            }
+        }
         return OutboundDecision(
-            podState = clearPendingForCommand(podState, verification.command),
+            podState = cleared,
             runtimeState = runtimeState.copy(verification = null),
-            logs = listOf("Rejected after retry: ${verification.command::class.simpleName}"),
+            logs = listOf("Verification finished without match for ${verification.command::class.simpleName} (outcome=${outcome ?: "REJECTED"}, silent=$channelSilent)"),
             rejectedCommand = verification.command,
+            shouldProbeChannel = verification.command is AapCommand.SetAncMode && channelSilent,
         )
     }
 

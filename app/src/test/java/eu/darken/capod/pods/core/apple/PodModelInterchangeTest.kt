@@ -49,4 +49,33 @@ class PodModelInterchangeTest : BaseTest() {
         PodModel.AIRPODS_PRO3.interchangeableModels.shouldBeEmpty()
         PodModel.UNKNOWN.interchangeableModels.shouldBeEmpty()
     }
+
+    @Test
+    fun `capabilities distinguish Gen4 standard vs ANC and all AirPods use unified white Pro 3 artwork`() {
+        PodModel.AIRPODS_GEN4.features.hasAncControl shouldBe false
+        PodModel.AIRPODS_GEN4_ANC.features.hasAncControl shouldBe true
+        PodModel.AIRPODS_GEN4_ANC.features.hasAdaptiveAudioNoise shouldBe true
+        PodModel.AIRPODS_GEN5.features.hasAncControl shouldBe true
+        PodModel.AIRPODS_GEN5_WIRELESS.features.hasAncControl shouldBe true
+        PodModel.AIRPODS_PRO2.features.hasAncControl shouldBe true
+        PodModel.AIRPODS_PRO2_USBC.features.hasAncControl shouldBe true
+        PodModel.AIRPODS_PRO3.features.hasAncControl shouldBe true
+        PodModel.AIRPODS_PRO3.features.hasCustomEq shouldBe true
+        PodModel.AIRPODS_PRO3.features.hasHeadTracking shouldBe true
+
+        listOf(
+            PodModel.AIRPODS_GEN4,
+            PodModel.AIRPODS_GEN4_ANC,
+            PodModel.AIRPODS_GEN5,
+            PodModel.AIRPODS_GEN5_WIRELESS,
+            PodModel.AIRPODS_PRO2,
+            PodModel.AIRPODS_PRO2_USBC,
+            PodModel.AIRPODS_PRO3,
+        ).forEach { model ->
+            model.artwork.hero shouldBe eu.darken.capod.R.drawable.popup_pro_hero
+            model.artwork.left shouldBe eu.darken.capod.R.drawable.popup_pro_earbud
+            model.artwork.right shouldBe eu.darken.capod.R.drawable.popup_pro_earbud
+            model.artwork.case shouldBe eu.darken.capod.R.drawable.popup_pro_case
+        }
+    }
 }

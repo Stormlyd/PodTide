@@ -68,6 +68,13 @@ class TroubleShooterViewModel @Inject constructor(
     /** Guards against re-entrant runs (e.g. a double tap on "Try again"). */
     private val runLock = Mutex()
 
+    enum class AapDiagnosticCategory {
+        HEALTHY,
+        AAP_PARTIAL_FIELDS_MISSING,
+        AUDIO_CONNECTED_AAP_FAILED,
+        NOT_CONNECTED,
+    }
+
     data class AapDeviceDiagnosticItem(
         val label: String,
         val modelLabel: String,
@@ -84,6 +91,16 @@ class TroubleShooterViewModel @Inject constructor(
         val marketingVersion: String?,
         val customEqFirmwareSupport: AapDeviceInfo.CustomEqFirmwareSupport,
         val hasReceivedCustomEqReport: Boolean,
+        val isAudioConnected: Boolean = false,
+        val hasLiveBle: Boolean = false,
+        val hasFreshEarbudBattery: Boolean = false,
+        val hasAncMode: Boolean = false,
+        val sessionId: Long = 0L,
+        val inboundPacketCount: Long = 0L,
+        val batteryResubscribeCount: Int = 0,
+        val modeResubscribeCount: Int = 0,
+        val lastProbeOutcome: String? = null,
+        val category: AapDiagnosticCategory = AapDiagnosticCategory.NOT_CONNECTED,
     )
 
     data class AapDiagnosticsState(
@@ -291,17 +308,28 @@ class TroubleShooterViewModel @Inject constructor(
                         val otherDevices = collectFreshDevices().devices
                         otherDevices.forEachIndexed { index, dev -> log(TAG) { "Device #$index: $dev" } }
 
-                        val candidate = otherDevices
-                            .filter { it !is UnknownSnapshotBle }
-                            .maxByOrNull { it.signalQuality }
-
-                        if (candidate == null) {
+                        val supportedNearby = otherDevices.filter { it !is UnknownSnapshotBle }
+                        if (supportedNearby.isEmpty()) {
                             failure(
                                 "No supported headphones found near your device.",
                                 BleState.Result.Failure.Type.HEADPHONES,
                             )
                             return@override
                         }
+
+                        if (supportedNearby.size > 1) {
+                            progress(
+                                "Multiple (${supportedNearby.size}) supported earbuds detected nearby; " +
+                                    "refusing to auto-bind by strongest signal. Please select your paired device manually."
+                            )
+                            failure(
+                                "Recognized nearby earbuds (${supportedNearby.size}), but identity is ambiguous. Please confirm and bind your paired device in Manage Devices.",
+                                BleState.Result.Failure.Type.HEADPHONES,
+                            )
+                            return@override
+                        }
+
+                        val candidate = supportedNearby.single()
 
                         progress("Headphones found nearby, but not detected as yours.\n")
                         progress("Creating profile for closest headphones.")
@@ -500,12 +528,26 @@ class TroubleShooterViewModel @Inject constructor(
                 val eqFwSupport = device?.customEqFirmwareSupport
                     ?: info?.evaluateCustomEqFirmwareSupport(hasReceivedCustomEqReport = hasEqReport)
                     ?: AapDeviceInfo.CustomEqFirmwareSupport.UNKNOWN
+                val telemetry = device?.aap?.telemetry
+                val isAudio = device?.isAudioConnected == true
+                val hasLiveBle = device?.hasLiveBle == true
+                val hasFreshBattery = device?.hasFreshEarbudBattery == true
+                val hasAncMode = device?.ancMode != null
+                val stage = device?.aapStage ?: AapStage.NOT_CONNECTED
+                val needsAnc = (device?.hasAncControl ?: profile.model.features.hasAncControl)
+                val category = when {
+                    stage == AapStage.READY && (!hasFreshBattery || (needsAnc && !hasAncMode)) ->
+                        AapDiagnosticCategory.AAP_PARTIAL_FIELDS_MISSING
+                    stage == AapStage.READY -> AapDiagnosticCategory.HEALTHY
+                    isAudio -> AapDiagnosticCategory.AUDIO_CONNECTED_AAP_FAILED
+                    else -> AapDiagnosticCategory.NOT_CONNECTED
+                }
                 AapDeviceDiagnosticItem(
                     label = profile.label,
                     modelLabel = device?.model?.label ?: profile.model.label,
                     redactedAddress = address.redactedForLogs(),
                     address = address,
-                    stage = device?.aapStage ?: AapStage.NOT_CONNECTED,
+                    stage = stage,
                     failureReason = device?.aapFailureReason ?: snap?.failureReason ?: AapFailureReason.NONE,
                     isCircuitBroken = device?.isAapCircuitBroken ?: snap?.circuitBroken ?: false,
                     consecutiveFailures = snap?.consecutiveFailures ?: 0,
@@ -516,6 +558,16 @@ class TroubleShooterViewModel @Inject constructor(
                     marketingVersion = info?.marketingVersion?.takeIf { it.isNotBlank() },
                     customEqFirmwareSupport = eqFwSupport,
                     hasReceivedCustomEqReport = hasEqReport,
+                    isAudioConnected = isAudio,
+                    hasLiveBle = hasLiveBle,
+                    hasFreshEarbudBattery = hasFreshBattery,
+                    hasAncMode = hasAncMode,
+                    sessionId = telemetry?.sessionId ?: snap?.sessionId ?: 0L,
+                    inboundPacketCount = telemetry?.inboundPacketCount ?: 0L,
+                    batteryResubscribeCount = telemetry?.batteryResubscribeCount ?: 0,
+                    modeResubscribeCount = telemetry?.modeResubscribeCount ?: 0,
+                    lastProbeOutcome = snap?.lastProbeOutcome,
+                    category = category,
                 )
             }
 
@@ -542,9 +594,16 @@ class TroubleShooterViewModel @Inject constructor(
                     items.forEach { item ->
                         appendLine("  * ${item.modelLabel} [${item.redactedAddress}]")
                         appendLine(
-                            "    stage=${item.stage} failure=${item.failureReason} " +
+                            "    category=${item.category} audio=${item.isAudioConnected} ble=${item.hasLiveBle} " +
+                                "stage=${item.stage} failure=${item.failureReason} " +
                                 "circuitBroken=${item.isCircuitBroken} failures=${item.consecutiveFailures} " +
                                 "activeRoute=${item.activeRoute ?: "-"}"
+                        )
+                        appendLine(
+                            "    session=${item.sessionId} rx=${item.inboundPacketCount} " +
+                                "freshBattery=${item.hasFreshEarbudBattery} hasAnc=${item.hasAncMode} " +
+                                "batRetry=${item.batteryResubscribeCount} modeRetry=${item.modeResubscribeCount} " +
+                                "probe=${item.lastProbeOutcome ?: "-"}"
                         )
                         appendLine(
                             "    0x1D modelNumber=${item.modelNumber ?: "-"} " +

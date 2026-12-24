@@ -125,5 +125,19 @@ class MonitorNotificationsTest {
         title.contains("90%") shouldBe false
         title.contains("80%") shouldBe false
         notification.contentView shouldNotBe null
+        notification.actions.size shouldBe 1
+        notification.actions[0].title shouldBe context.getString(R.string.quick_panel_notification_action)
+    }
+
+    @Test
+    fun `idle notification without device does not attach Quick Control action`() {
+        val context = RuntimeEnvironment.getApplication()
+        val notifications = MonitorNotifications(
+            context,
+            context.getSystemService(NotificationManager::class.java),
+            MonitorNotificationViewFactory(context),
+        )
+        val idle = notifications.getNotification(null)
+        (idle.actions?.size ?: 0) shouldBe 0
     }
 }

@@ -191,6 +191,7 @@ internal fun NoiseControlCard(
                 enabled = enabled,
                 isAdaptiveMode = ancMode.current == AapSetting.AncMode.Value.ADAPTIVE
                         || device.pendingAncMode == AapSetting.AncMode.Value.ADAPTIVE,
+                deviceKey = device.profileId ?: device.address,
             )
         }
     }
@@ -252,6 +253,7 @@ private fun AdaptiveNoiseSlider(
     onLevelChange: (Int) -> Unit,
     enabled: Boolean,
     isAdaptiveMode: Boolean,
+    deviceKey: Any? = null,
 ) {
     Column(
         modifier = Modifier
@@ -264,6 +266,7 @@ private fun AdaptiveNoiseSlider(
             onLevelChange = onLevelChange,
             showHeader = true,
             showDescription = isAdaptiveMode,
+            deviceKey = deviceKey,
         )
         if (!isAdaptiveMode) {
             Spacer(Modifier.height(6.dp))

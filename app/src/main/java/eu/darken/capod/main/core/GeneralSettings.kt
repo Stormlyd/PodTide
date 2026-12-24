@@ -11,7 +11,10 @@ import eu.darken.capod.common.BuildConfigWrap
 import eu.darken.capod.common.bluetooth.BluetoothAddress
 import eu.darken.capod.common.bluetooth.NudgeAvailability
 import eu.darken.capod.common.datastore.createValue
+import eu.darken.capod.common.datastore.valueBlocking
 import eu.darken.capod.common.permissions.isHonorOrHuaweiDevice
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import eu.darken.capod.common.serialization.ByteArrayBase64Serializer
 import eu.darken.capod.common.serialization.SerializationCapod
 import eu.darken.capod.common.theming.ThemeColor
@@ -99,6 +102,29 @@ class GeneralSettings @Inject constructor(
     )
 
     val isOnboardingDone = dataStore.createValue("core.onboarding.done", false)
+
+    /**
+     * Persisted QS tile tap action name (`null` when unset so upgraded users preserve CYCLE_MODE
+     * while fresh installs default to OPEN_PANEL).
+     */
+    val ancTileClickActionRaw = dataStore.createValue<String?>(
+        key = stringPreferencesKey("ui.tile.anc.click_action"),
+        reader = { raw -> raw as? String },
+        writer = { value -> value },
+    )
+
+    val ancTileClickAction: Flow<AncTileClickAction> = combine(
+        ancTileClickActionRaw.flow,
+        isOnboardingDone.flow,
+    ) { raw, onboardingDone ->
+        AncTileClickAction.resolve(AncTileClickAction.parseOrNull(raw), onboardingDone)
+    }
+
+    val currentAncTileClickAction: AncTileClickAction
+        get() = AncTileClickAction.resolve(
+            AncTileClickAction.parseOrNull(ancTileClickActionRaw.valueBlocking),
+            isOnboardingDone.valueBlocking,
+        )
 
     val reactionsHintDismissed = dataStore.createValue("ui.hint.reactions_per_device.dismissed", false)
 

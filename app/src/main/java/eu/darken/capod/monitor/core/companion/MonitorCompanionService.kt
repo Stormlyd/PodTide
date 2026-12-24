@@ -22,8 +22,17 @@ class MonitorCompanionService : CompanionDeviceService() {
 
     @Inject lateinit var monitorControl: MonitorControl
 
+    override fun onCreate() {
+        super.onCreate()
+        // System may rebind CompanionDeviceService after process death while an associated pod is
+        // already connected without firing a fresh onDeviceAppeared(). MonitorControl still checks
+        // persisted user intent so a user who disabled monitoring is never resumed.
+        log(TAG) { "CompanionService created/rebound — verifying monitor state" }
+        monitorControl.startMonitor(forceStart = false)
+    }
+
     override fun onDeviceAppeared(address: String) {
-        log(TAG) { "Companion device appeared: $address" }
+        log(TAG) { "Companion device appeared" }
         monitorControl.startMonitor(forceStart = false)
     }
 

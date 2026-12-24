@@ -39,15 +39,26 @@ class AncTileStateStore @Inject constructor(
     private val sendCoordinator: AncTileSendCoordinator,
 ) {
 
-    private val rawState: StateFlow<AncTileState> = combine(
+    private val primaryDevice: StateFlow<eu.darken.capod.monitor.core.PodDevice?> = combineFlows(
         deviceMonitor.devices,
         profilesRepo.profiles,
+    ) { devices, profiles ->
+        val profileOrder = profiles.mapIndexed { idx, p -> p.id to idx }.toMap()
+        devices.primaryByTier(profileOrder)
+    }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = appScope,
+            started = SharingStarted.Eagerly,
+            initialValue = null,
+        )
+
+    private val rawState: StateFlow<AncTileState> = combine(
+        primaryDevice,
         upgradeRepo.upgradeInfo.map { it.isPro },
         bluetoothManager.isBluetoothEnabled,
         permissionTool.missingPermissions,
-    ) { devices, profiles, isPro, isBluetoothEnabled, missingPermissions ->
-        val profileOrder = profiles.mapIndexed { idx, p -> p.id to idx }.toMap()
-        val device = devices.primaryByTier(profileOrder)
+    ) { device, isPro, isBluetoothEnabled, missingPermissions ->
         AncTileStateMapper.map(
             device = device,
             isPro = isPro,
@@ -82,4 +93,6 @@ class AncTileStateStore @Inject constructor(
         )
 
     fun currentState(): AncTileState = sendCoordinator.applyPendingTarget(rawState.value)
+
+    fun currentPrimaryProfileId(): String? = primaryDevice.value?.profileId
 }

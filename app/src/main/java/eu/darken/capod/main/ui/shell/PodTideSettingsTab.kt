@@ -79,6 +79,7 @@ import eu.darken.capod.common.settings.ThemeColorSelectorDialog
 import eu.darken.capod.common.theming.ThemeColor
 import eu.darken.capod.common.theming.ThemeMode
 import eu.darken.capod.common.theming.ThemeStyle
+import eu.darken.capod.main.core.AncTileClickAction
 import eu.darken.capod.main.ui.devicesettings.DeviceSettingsViewModel
 import eu.darken.capod.main.ui.devicesettings.cards.BatteryHealthTexts
 import eu.darken.capod.main.ui.devicesettings.cards.DeviceInfoBottomSheet
@@ -119,6 +120,7 @@ fun PodTideSettingsTab(
     onThemeModeSelected: (ThemeMode) -> Unit,
     onThemeStyleSelected: (ThemeStyle) -> Unit,
     onThemeColorSelected: (ThemeColor) -> Unit,
+    onAncTileClickActionSelected: (AncTileClickAction) -> Unit = {},
     onTroubleShooter: () -> Unit,
     onOffloadedFilteringDisabledChanged: (Boolean) -> Unit,
     onOffloadedBatchingDisabledChanged: (Boolean) -> Unit,
@@ -137,6 +139,7 @@ fun PodTideSettingsTab(
     var showThemeModeDialog by remember { mutableStateOf(false) }
     var showThemeStyleDialog by remember { mutableStateOf(false) }
     var showColorDialog by remember { mutableStateOf(false) }
+    var showTileActionDialog by remember { mutableStateOf(false) }
     var showBleCompat by remember { mutableStateOf(false) }
     var showDeviceInfoSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -371,6 +374,20 @@ fun PodTideSettingsTab(
                         onClick = { showColorDialog = true },
                     )
                     AppleInsetDivider()
+                    AppleNavigationRow(
+                        title = stringResource(R.string.settings_tile_click_action_title),
+                        subtitle = stringResource(R.string.settings_tile_click_action_desc),
+                        value = stringResource(
+                            when (generalState.ancTileClickAction) {
+                                AncTileClickAction.OPEN_PANEL -> R.string.settings_tile_click_action_panel
+                                AncTileClickAction.CYCLE_MODE -> R.string.settings_tile_click_action_cycle
+                            }
+                        ),
+                        icon = Icons.Rounded.Tune,
+                        iconBackground = palette.teal,
+                        onClick = { showTileActionDialog = true },
+                    )
+                    AppleInsetDivider()
                     AppleSwitchRow(
                         title = stringResource(R.string.settings_overview_hide_unmatched_label),
                         subtitle = stringResource(R.string.settings_overview_hide_unmatched_description),
@@ -577,6 +594,21 @@ fun PodTideSettingsTab(
                 showColorDialog = false
             },
             onDismiss = { showColorDialog = false },
+        )
+    }
+
+    if (showTileActionDialog) {
+        SettingsPickerDialog(
+            title = stringResource(R.string.settings_tile_click_action_title),
+            options = listOf(
+                AncTileClickAction.OPEN_PANEL to stringResource(R.string.settings_tile_click_action_panel),
+                AncTileClickAction.CYCLE_MODE to stringResource(R.string.settings_tile_click_action_cycle),
+            ),
+            onSelect = {
+                onAncTileClickActionSelected(it)
+                showTileActionDialog = false
+            },
+            onDismiss = { showTileActionDialog = false },
         )
     }
 }

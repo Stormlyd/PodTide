@@ -16,21 +16,28 @@ import eu.darken.capod.common.debug.logging.log
 import eu.darken.capod.common.debug.logging.logTag
 import eu.darken.capod.common.flow.throttleLatest
 import eu.darken.capod.common.hasApiLevel
+import eu.darken.capod.main.core.AncTileClickAction
+import eu.darken.capod.main.core.GeneralSettings
 import eu.darken.capod.main.ui.MainActivity
 import eu.darken.capod.main.ui.components.iconDrawableRes
 import eu.darken.capod.main.ui.components.shortLabel
+import eu.darken.capod.main.ui.quickpanel.QuickControlActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Quick Settings tile that cycles ANC modes for the user-perceived primary AirPods.
- * Mirrors [eu.darken.capod.main.ui.widget.AncGlanceWidget] but renders into the system
- * QS panel instead of a home-screen widget.
+ * Quick Settings tile supporting both:
+ * - [AncTileClickAction.OPEN_PANEL]: opens the LibrePods-style [QuickControlActivity] without
+ *   invoking [sendNextMode], and keeps the tile clickable ([Tile.STATE_INACTIVE]) even while
+ *   controls are temporarily unavailable so the user can inspect the reason and reload.
+ * - [AncTileClickAction.CYCLE_MODE]: legacy direct ANC mode cycling for upgraded users or users
+ *   who explicitly choose cycle mode.
  */
 @AndroidEntryPoint
 class AncTileService : TileService() {
@@ -38,6 +45,7 @@ class AncTileService : TileService() {
     @Inject lateinit var dispatcherProvider: DispatcherProvider
     @Inject lateinit var sendCoordinator: AncTileSendCoordinator
     @Inject lateinit var stateStore: AncTileStateStore
+    @Inject lateinit var generalSettings: GeneralSettings
 
     private var listenScope: CoroutineScope? = null
     private val instanceId = Integer.toHexString(System.identityHashCode(this))
@@ -51,7 +59,7 @@ class AncTileService : TileService() {
         log(TAG, VERBOSE) { "onTileAdded(instance=$instanceId)" }
         // Render a static placeholder so we never block SystemUI's bind path on a
         // first-emission DataStore/Billing read. onStartListening will fill in real state.
-        renderTile(AncTileState.Connecting)
+        renderTile(AncTileState.Connecting, AncTileClickAction.OPEN_PANEL)
     }
 
     override fun onStartListening() {
@@ -60,10 +68,15 @@ class AncTileService : TileService() {
         val scope = CoroutineScope(SupervisorJob() + dispatcherProvider.Default)
         listenScope = scope
         scope.launch {
-            stateStore.state.throttleLatest(250).collect { state ->
-                log(TAG, VERBOSE) { "collector: state=$state" }
-                withContext(dispatcherProvider.Main) { renderTile(state) }
-            }
+            combine(
+                stateStore.state,
+                generalSettings.ancTileClickAction,
+            ) { state, action -> state to action }
+                .throttleLatest(250)
+                .collect { (state, action) ->
+                    log(TAG, VERBOSE) { "collector: state=$state action=$action" }
+                    withContext(dispatcherProvider.Main) { renderTile(state, action) }
+                }
         }
     }
 
@@ -84,26 +97,23 @@ class AncTileService : TileService() {
     override fun onClick() {
         log(TAG, VERBOSE) { "onClick(instance=$instanceId, sinceDestroy=${elapsedSinceLastDestroy()}) received tap" }
         val state = stateStore.currentState()
-        log(TAG, VERBOSE) {
-            "onClick: resolved from state store=$state"
-        }
-        dispatchClick(state)
+        val action = generalSettings.currentAncTileClickAction
+        log(TAG, VERBOSE) { "onClick: resolved state=$state action=$action" }
+        dispatchClick(state, action)
     }
 
-    private fun dispatchClick(state: AncTileState) {
-        log(TAG, VERBOSE) { "dispatchClick($state)" }
-        when (state) {
-            AncTileState.NotPro,
-            AncTileState.PermissionRequired -> openMainActivityWithUpgrade()
-            is AncTileState.Active -> sendNextMode(state)
-            AncTileState.BluetoothOff,
-            AncTileState.NoDevice,
-            AncTileState.NoAncSupport,
-            AncTileState.NotConnected,
-            AncTileState.Connecting -> {
-                // Tile state is STATE_UNAVAILABLE; system shouldn't deliver clicks here,
-                // but defensively no-op so we don't crash on unexpected delivery.
+    private fun dispatchClick(state: AncTileState, action: AncTileClickAction) {
+        log(TAG, VERBOSE) { "dispatchClick(state=$state, action=$action)" }
+        when (resolveClickDecision(state, action)) {
+            TileClickDecision.OPEN_UPGRADE_OR_MAIN -> openMainActivityWithUpgrade()
+            TileClickDecision.OPEN_QUICK_PANEL -> {
+                val profileId = (state as? AncTileState.Active)?.profileId ?: stateStore.currentPrimaryProfileId()
+                openQuickControlPanel(profileId)
             }
+            TileClickDecision.CYCLE_ANC_MODE -> {
+                if (state is AncTileState.Active) sendNextMode(state)
+            }
+            TileClickDecision.NO_OP -> Unit
         }
     }
 
@@ -124,7 +134,17 @@ class AncTileService : TileService() {
         sendCoordinator.scheduleSetAncMode(address, nextMode, 1.seconds)
 
         val optimisticState = state.copy(pending = nextMode)
-        renderTile(optimisticState)
+        renderTile(optimisticState, AncTileClickAction.CYCLE_MODE)
+    }
+
+    private fun openQuickControlPanel(profileId: String?) {
+        val intent = QuickControlActivity.createIntent(
+            context = this,
+            profileId = profileId,
+            source = QuickControlActivity.SOURCE_TILE,
+            discriminator = profileId?.hashCode() ?: 0,
+        )
+        launchActivityAndCollapse(intent, requestCode = 101)
     }
 
     private fun openMainActivityWithUpgrade() {
@@ -132,10 +152,14 @@ class AncTileService : TileService() {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(MainActivity.EXTRA_NAVIGATE_TO_UPGRADE, true)
         }
+        launchActivityAndCollapse(intent, requestCode = 0)
+    }
+
+    private fun launchActivityAndCollapse(intent: Intent, requestCode: Int) {
         if (hasApiLevel(34)) {
             val pendingIntent = PendingIntent.getActivity(
                 this,
-                0,
+                requestCode,
                 intent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
@@ -146,57 +170,32 @@ class AncTileService : TileService() {
         }
     }
 
-    private fun renderTile(state: AncTileState) {
+    private fun renderTile(state: AncTileState, action: AncTileClickAction) {
         val tile = qsTile ?: run {
             log(TAG, VERBOSE) { "renderTile: skipped, qsTile is null (state=$state)" }
             return
         }
-        log(TAG, VERBOSE) { "renderTile: $state" }
+        log(TAG, VERBOSE) { "renderTile: state=$state action=$action" }
         val baseLabel = getString(R.string.tile_anc_label)
 
-        val (subtitle, iconRes, tileState) = when (state) {
-            AncTileState.NotPro -> Triple(
-                getString(R.string.common_upgrade_required_label),
-                R.drawable.ic_anc_off,
-                Tile.STATE_INACTIVE,
-            )
-            AncTileState.PermissionRequired -> Triple(
-                getString(R.string.tile_anc_subtitle_permission_required),
-                R.drawable.ic_anc_off,
-                Tile.STATE_INACTIVE,
-            )
-            AncTileState.BluetoothOff -> Triple(
-                getString(R.string.tile_anc_subtitle_bluetooth_off),
-                R.drawable.ic_anc_off,
-                Tile.STATE_UNAVAILABLE,
-            )
-            AncTileState.NoDevice -> Triple(
-                getString(R.string.tile_anc_subtitle_no_device),
-                R.drawable.ic_anc_off,
-                Tile.STATE_UNAVAILABLE,
-            )
-            AncTileState.NoAncSupport -> Triple(
-                getString(R.string.tile_anc_subtitle_no_anc_support),
-                R.drawable.ic_anc_off,
-                Tile.STATE_UNAVAILABLE,
-            )
-            AncTileState.NotConnected -> Triple(
-                getString(R.string.anc_widget_aap_not_connected_label),
-                R.drawable.ic_anc_off,
-                Tile.STATE_UNAVAILABLE,
-            )
-            AncTileState.Connecting -> Triple(
-                getString(R.string.anc_widget_aap_connecting_label),
-                R.drawable.ic_anc_off,
-                Tile.STATE_UNAVAILABLE,
-            )
+        val tileState = resolveTileVisualState(state, action)
+        val (subtitle, iconRes) = when (state) {
+            AncTileState.NotPro -> getString(R.string.common_upgrade_required_label) to R.drawable.ic_anc_off
+            AncTileState.PermissionRequired ->
+                getString(R.string.tile_anc_subtitle_permission_required) to R.drawable.ic_anc_off
+            AncTileState.BluetoothOff ->
+                getString(R.string.tile_anc_subtitle_bluetooth_off) to R.drawable.ic_anc_off
+            AncTileState.NoDevice ->
+                getString(R.string.tile_anc_subtitle_no_device) to R.drawable.ic_anc_off
+            AncTileState.NoAncSupport ->
+                getString(R.string.tile_anc_subtitle_no_anc_support) to R.drawable.ic_anc_off
+            AncTileState.NotConnected ->
+                getString(R.string.anc_widget_aap_not_connected_label) to R.drawable.ic_anc_off
+            AncTileState.Connecting ->
+                getString(R.string.anc_widget_aap_connecting_label) to R.drawable.ic_anc_off
             is AncTileState.Active -> {
                 val displayMode = state.pending?.takeIf { it in state.visible } ?: state.current
-                Triple(
-                    displayMode.shortLabel(this),
-                    displayMode.iconDrawableRes(),
-                    Tile.STATE_ACTIVE,
-                )
+                displayMode.shortLabel(this) to displayMode.iconDrawableRes()
             }
         }
 
@@ -206,7 +205,6 @@ class AncTileService : TileService() {
             tile.label = baseLabel
             tile.subtitle = subtitle
         } else {
-            // Pre-API 29 tiles can't show a subtitle; fold it into the label.
             tile.label = "$baseLabel · $subtitle"
         }
         if (hasApiLevel(30)) {
@@ -218,6 +216,64 @@ class AncTileService : TileService() {
     companion object {
         private val TAG = logTag("Tile", "Anc")
         @Volatile private var lastDestroyAt: Long? = null
+
+        internal enum class TileClickDecision {
+            OPEN_UPGRADE_OR_MAIN,
+            OPEN_QUICK_PANEL,
+            CYCLE_ANC_MODE,
+            NO_OP,
+        }
+
+        /**
+         * Pure click routing decision:
+         * - In [AncTileClickAction.OPEN_PANEL] mode, NEVER cycles ANC mode (never invokes `sendNextMode`);
+         *   opens the Quick Control Panel even when controls are unavailable/connecting so the user
+         *   can see why and trigger Reload.
+         * - In [AncTileClickAction.CYCLE_MODE], preserves original direct-cycle behavior.
+         */
+        internal fun resolveClickDecision(
+            state: AncTileState,
+            action: AncTileClickAction,
+        ): TileClickDecision = when (state) {
+            AncTileState.NotPro,
+            AncTileState.PermissionRequired -> TileClickDecision.OPEN_UPGRADE_OR_MAIN
+            is AncTileState.Active -> when (action) {
+                AncTileClickAction.OPEN_PANEL -> TileClickDecision.OPEN_QUICK_PANEL
+                AncTileClickAction.CYCLE_MODE -> TileClickDecision.CYCLE_ANC_MODE
+            }
+            AncTileState.NoDevice,
+            AncTileState.NoAncSupport,
+            AncTileState.NotConnected,
+            AncTileState.Connecting -> when (action) {
+                AncTileClickAction.OPEN_PANEL -> TileClickDecision.OPEN_QUICK_PANEL
+                AncTileClickAction.CYCLE_MODE -> TileClickDecision.NO_OP
+            }
+            AncTileState.BluetoothOff -> TileClickDecision.NO_OP
+        }
+
+        /**
+         * Pure visual tile state mapping:
+         * In [AncTileClickAction.OPEN_PANEL] mode, temporarily unavailable/connecting/non-ANC states
+         * map to [Tile.STATE_INACTIVE] (tappable) instead of [Tile.STATE_UNAVAILABLE] so the user
+         * can enter the panel to inspect status and reload.
+         */
+        internal fun resolveTileVisualState(
+            state: AncTileState,
+            action: AncTileClickAction,
+        ): Int = when (state) {
+            is AncTileState.Active -> Tile.STATE_ACTIVE
+            AncTileState.NotPro,
+            AncTileState.PermissionRequired -> Tile.STATE_INACTIVE
+            AncTileState.BluetoothOff -> Tile.STATE_UNAVAILABLE
+            AncTileState.NoDevice,
+            AncTileState.NoAncSupport,
+            AncTileState.NotConnected,
+            AncTileState.Connecting -> if (action == AncTileClickAction.OPEN_PANEL) {
+                Tile.STATE_INACTIVE
+            } else {
+                Tile.STATE_UNAVAILABLE
+            }
+        }
 
         private fun elapsedSinceLastDestroy(): String {
             val destroyedAt = lastDestroyAt ?: return "n/a"

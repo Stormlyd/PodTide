@@ -148,6 +148,12 @@ fun OverviewScreenHost(
                 OverviewViewModel.Event.AncModeNotConfirmedByDevice -> {
                     snackbarHostState.showSnackbar(ancNotConfirmedMessage)
                 }
+
+                OverviewViewModel.Event.AncChannelUnresponsive -> {
+                    snackbarHostState.showSnackbar(
+                        resources.getString(R.string.anc_channel_unresponsive_message),
+                    )
+                }
             }
         }
     }
@@ -255,6 +261,7 @@ fun OverviewScreenHost(
     }
 
     val state by vm.state.collectAsStateWithLifecycle(initialValue = null)
+    val isRefreshing by vm.isRefreshing.collectAsStateWithLifecycle()
     val soundReading by soundVm.lastReading.collectAsStateWithLifecycle()
     val soundCalibration by soundVm.calibration.collectAsStateWithLifecycle()
     val deviceState by deviceVm.state.collectAsStateWithLifecycle(initialValue = null)
@@ -355,6 +362,7 @@ fun OverviewScreenHost(
                         onReviewNow = activity?.let { host -> { vm.reviewNow(host) } },
                         onReviewDismiss = { vm.reviewDismiss() },
                         bottomContentPadding = innerPadding,
+                        isRefreshing = isRefreshing,
                         onRetryAap = { device -> vm.retryAapConnection(device) },
                     )
 
@@ -436,6 +444,7 @@ fun OverviewScreenHost(
                         onThemeModeSelected = { generalVm.setThemeMode(it) },
                         onThemeStyleSelected = { generalVm.setThemeStyle(it) },
                         onThemeColorSelected = { generalVm.setThemeColor(it) },
+                        onAncTileClickActionSelected = { generalVm.setAncTileClickAction(it) },
                         onTroubleShooter = { vm.goToTroubleShooter() },
                         onOffloadedFilteringDisabledChanged = { generalVm.setOffloadedFilteringDisabled(it) },
                         onOffloadedBatchingDisabledChanged = { generalVm.setOffloadedBatchingDisabled(it) },

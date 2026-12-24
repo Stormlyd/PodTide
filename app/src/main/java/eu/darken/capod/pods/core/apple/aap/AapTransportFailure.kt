@@ -52,6 +52,10 @@ data class AapDiagnosticSnapshot(
     val consecutiveFailures: Int = 0,
     val circuitBroken: Boolean = false,
     val updatedAt: Instant? = null,
+    val sessionId: Long = 0L,
+    val sessionTaken: Boolean = false,
+    val lastProbeOutcome: String? = null,
+    val autoRebuildCount: Int = 0,
 )
 
 internal object AapFailureClassifier {
@@ -95,11 +99,13 @@ internal object AapFailureClassifier {
         attempts: List<AapRouteAttempt>,
         peerRejected: Boolean = false,
         handshakeTimedOut: Boolean = false,
+        sessionTaken: Boolean = false,
         sdkInt: Int = Build.VERSION.SDK_INT,
         manufacturer: String = Build.MANUFACTURER.orEmpty(),
         displayId: String = Build.DISPLAY.orEmpty(),
         xposedBluetoothHookActive: Boolean = false,
     ): AapFailureReason {
+        if (sessionTaken) return AapFailureReason.CHANNEL_CONTENTION
         if (peerRejected) return AapFailureReason.PEER_REJECTED
         if (handshakeTimedOut) {
             return if (!isStackExpectedL2capCapable(sdkInt, manufacturer, displayId, xposedBluetoothHookActive)) {

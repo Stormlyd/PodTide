@@ -4,6 +4,7 @@ import android.bluetooth.BluetoothDevice
 import eu.darken.capod.common.TimeSource
 import eu.darken.capod.common.bluetooth.BluetoothAddress
 import eu.darken.capod.common.bluetooth.l2cap.L2capSocketFactory
+import eu.darken.capod.common.bluetooth.redactedForLogs
 import eu.darken.capod.common.coroutine.AppScope
 import eu.darken.capod.common.debug.logging.log
 import eu.darken.capod.common.debug.logging.logTag
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -64,6 +66,8 @@ class AapConnectionManager @Inject constructor(
     private val connections = mutableMapOf<BluetoothAddress, AapConnection>()
     private val connectionJobs = mutableMapOf<BluetoothAddress, Job>()
     private val intentionalDisconnects = mutableSetOf<BluetoothAddress>()
+    private val probeLocks = ConcurrentHashMap<BluetoothAddress, Mutex>()
+    private val renewBudgets = ConcurrentHashMap<BluetoothAddress, AapRenewBudget>()
 
     private val _allStates = MutableStateFlow<Map<BluetoothAddress, AapPodState>>(emptyMap())
     val allStates: StateFlow<Map<BluetoothAddress, AapPodState>> = _allStates.asStateFlow()
@@ -73,6 +77,9 @@ class AapConnectionManager @Inject constructor(
 
     private val _retryRequests = MutableSharedFlow<BluetoothAddress>(extraBufferCapacity = 8)
     val retryRequests: SharedFlow<BluetoothAddress> = _retryRequests.asSharedFlow()
+
+    private val _rebuildRequests = MutableSharedFlow<AapRebuildRequest>(extraBufferCapacity = 8)
+    val rebuildRequests: SharedFlow<AapRebuildRequest> = _rebuildRequests.asSharedFlow()
 
     private val _disconnectEvents = MutableSharedFlow<AapDisconnectEvent>(extraBufferCapacity = 16)
     val disconnectEvents: SharedFlow<AapDisconnectEvent> = _disconnectEvents.asSharedFlow()
@@ -115,7 +122,8 @@ class AapConnectionManager @Inject constructor(
 
     /** User-initiated retry: clears circuit breaker for [address] and notifies AapAutoConnect. */
     fun retryConnect(address: BluetoothAddress) {
-        log(TAG) { "Manual AAP retry requested for $address" }
+        log(TAG) { "Manual AAP retry requested for ${address.redactedForLogs()}" }
+        resetRenewBudget(address)
         _diagnostics.update { map ->
             val prev = map[address]
             if (prev != null) {
@@ -123,6 +131,7 @@ class AapConnectionManager @Inject constructor(
                     failureReason = AapFailureReason.NONE,
                     consecutiveFailures = 0,
                     circuitBroken = false,
+                    sessionTaken = false,
                     updatedAt = timeSource.now(),
                 ))
             } else {
@@ -130,6 +139,107 @@ class AapConnectionManager @Inject constructor(
             }
         }
         _retryRequests.tryEmit(address)
+    }
+
+    /**
+     * Unified refresh/probe entry point shared by Home pull-to-refresh, Quick Control Panel
+     * refresh button, and control-command verification timeout.
+     *
+     * - When not READY: delegates to existing [retryConnect] recovery path.
+     * - When READY: sends a single NotificationEnable probe on the live socket and waits up to
+     *   ~1.5 s for any fresh inbound packet. If alive, keeps the session; if completely silent,
+     *   requests a single AAP-only rebuild bounded per system connection by [AapRenewBudget].
+     */
+    suspend fun probeOrRefresh(
+        address: BluetoothAddress,
+        reason: AapRenewReason = AapRenewReason.USER,
+    ): AapProbeOutcome {
+        val lock = probeLocks.computeIfAbsent(address) { Mutex() }
+        return lock.withLock {
+            if (reason == AapRenewReason.USER) {
+                resetRenewBudget(address)
+            }
+            val activeConn = mutex.withLock { connections[address] }
+            if (activeConn == null || activeConn.state.value.connectionState != AapPodState.ConnectionState.READY) {
+                if (reason == AapRenewReason.USER) {
+                    retryConnect(address)
+                }
+                return@withLock AapProbeOutcome.RECOVERY_TRIGGERED
+            }
+
+            val probe = activeConn.probeChannel()
+            when (probe) {
+                AapConnection.ProbeResult.ALIVE -> {
+                    updateProbeDiagnostics(address, outcome = "alive", incrementRebuild = false)
+                    AapProbeOutcome.ALIVE
+                }
+
+                AapConnection.ProbeResult.NOT_CONNECTED -> {
+                    if (reason == AapRenewReason.USER) retryConnect(address)
+                    AapProbeOutcome.RECOVERY_TRIGGERED
+                }
+
+                AapConnection.ProbeResult.SILENT -> {
+                    val budget = renewBudgets.computeIfAbsent(address) { AapRenewBudget() }
+                    if (budget.take(reason)) {
+                        log(TAG) {
+                            "Probe silent on ${address.redactedForLogs()} session=${activeConn.sessionId} (reason=$reason) — requesting AAP-only rebuild"
+                        }
+                        updateProbeDiagnostics(address, outcome = "silent_rebuild", incrementRebuild = reason != AapRenewReason.USER)
+                        _rebuildRequests.tryEmit(
+                            AapRebuildRequest(
+                                address = address,
+                                reason = reason,
+                                sourceSessionId = activeConn.sessionId,
+                            )
+                        )
+                        AapProbeOutcome.REBUILD_REQUESTED
+                    } else {
+                        log(TAG) {
+                            "Probe silent on ${address.redactedForLogs()} session=${activeConn.sessionId} — auto-rebuild budget exhausted for $reason"
+                        }
+                        updateProbeDiagnostics(
+                            address = address,
+                            outcome = "budget_exhausted",
+                            incrementRebuild = false,
+                            failureReason = if (reason == AapRenewReason.TAKEN) {
+                                AapFailureReason.CHANNEL_CONTENTION
+                            } else {
+                                AapFailureReason.HANDSHAKE_TIMEOUT
+                            },
+                            circuitBroken = true,
+                        )
+                        AapProbeOutcome.BUDGET_EXHAUSTED
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun resetRenewBudget(address: BluetoothAddress) {
+        renewBudgets[address]?.reset()
+    }
+
+    internal fun consumeAutoRebuildBudget(address: BluetoothAddress, reason: AapRenewReason): Boolean =
+        renewBudgets.computeIfAbsent(address) { AapRenewBudget() }.take(reason)
+
+    private fun updateProbeDiagnostics(
+        address: BluetoothAddress,
+        outcome: String,
+        incrementRebuild: Boolean,
+        failureReason: AapFailureReason? = null,
+        circuitBroken: Boolean? = null,
+    ) {
+        _diagnostics.update { map ->
+            val prev = map[address] ?: AapDiagnosticSnapshot(address = address)
+            map + (address to prev.copy(
+                lastProbeOutcome = outcome,
+                autoRebuildCount = prev.autoRebuildCount + if (incrementRebuild) 1 else 0,
+                failureReason = failureReason ?: prev.failureReason,
+                circuitBroken = circuitBroken ?: prev.circuitBroken,
+                updatedAt = timeSource.now(),
+            ))
+        }
     }
 
     internal fun updateCircuitBreakerState(
@@ -155,6 +265,7 @@ class AapConnectionManager @Inject constructor(
         address: BluetoothAddress,
         transport: AapConnection.TransportDiagnostics,
         failed: Boolean,
+        sessionId: Long = 0L,
     ) {
         _diagnostics.update { map ->
             val prev = map[address]
@@ -168,6 +279,10 @@ class AapConnectionManager @Inject constructor(
                 consecutiveFailures = failures,
                 circuitBroken = if (failed) prev?.circuitBroken == true else false,
                 updatedAt = timeSource.now(),
+                sessionId = if (sessionId > 0L) sessionId else (prev?.sessionId ?: 0L),
+                sessionTaken = transport.sessionTaken,
+                lastProbeOutcome = prev?.lastProbeOutcome,
+                autoRebuildCount = prev?.autoRebuildCount ?: 0,
             ))
         }
     }
@@ -253,10 +368,47 @@ class AapConnectionManager @Inject constructor(
                     _settingRejectedEvents.tryEmit(address to command)
                 }
             }
+            launch {
+                connection.renewSignals.collect { signal ->
+                    val reason = when (signal) {
+                        AapConnection.SessionRenewSignal.SILENT -> AapRenewReason.SILENT
+                        AapConnection.SessionRenewSignal.TAKEN -> AapRenewReason.TAKEN
+                        AapConnection.SessionRenewSignal.NO_BATTERY -> AapRenewReason.NO_BATTERY
+                    }
+                    if (consumeAutoRebuildBudget(address, reason)) {
+                        log(TAG) {
+                            "Auto AAP rebuild requested for ${address.redactedForLogs()} session=${connection.sessionId} (reason=$reason)"
+                        }
+                        updateProbeDiagnostics(address, outcome = "auto_rebuild_$reason", incrementRebuild = true)
+                        _rebuildRequests.tryEmit(
+                            AapRebuildRequest(
+                                address = address,
+                                reason = reason,
+                                sourceSessionId = connection.sessionId,
+                            )
+                        )
+                    } else {
+                        log(TAG) {
+                            "Auto AAP rebuild budget exhausted for ${address.redactedForLogs()} session=${connection.sessionId} (reason=$reason)"
+                        }
+                        updateProbeDiagnostics(
+                            address = address,
+                            outcome = "budget_exhausted_$reason",
+                            incrementRebuild = false,
+                            failureReason = if (reason == AapRenewReason.TAKEN) {
+                                AapFailureReason.CHANNEL_CONTENTION
+                            } else {
+                                AapFailureReason.HANDSHAKE_TIMEOUT
+                            },
+                            circuitBroken = reason == AapRenewReason.TAKEN || reason == AapRenewReason.SILENT,
+                        )
+                    }
+                }
+            }
 
             connection.state.collect { podState ->
                 if (podState.connectionState == AapPodState.ConnectionState.DISCONNECTED) {
-                    log(TAG) { "Connection to $address disconnected" }
+                    log(TAG) { "Connection to ${address.redactedForLogs()} session=${connection.sessionId} disconnected" }
                     val wasIntentional = mutex.withLock {
                         if (connections[address] !== connection) return@withLock null
                         connections.remove(address)
@@ -270,14 +422,13 @@ class AapConnectionManager @Inject constructor(
 
                     if (wasIntentional == false) {
                         val transportDiag = connection.diagnostics
-                        if (!connection.wasEverReady) {
-                            recordConnectionDiagnostics(address, transportDiag, failed = true)
+                        if (!connection.wasEverReady || transportDiag.sessionTaken) {
+                            recordConnectionDiagnostics(address, transportDiag, failed = true, sessionId = connection.sessionId)
                         }
                         _disconnectEvents.tryEmit(
                             AapDisconnectEvent(
                                 address = address,
                                 wasEverReady = connection.wasEverReady,
-                                failureReason = transportDiag.failureReason,
                             )
                         )
                     }
@@ -285,7 +436,7 @@ class AapConnectionManager @Inject constructor(
                     cancel()
                 } else {
                     if (podState.connectionState == AapPodState.ConnectionState.READY) {
-                        recordConnectionDiagnostics(address, connection.diagnostics, failed = false)
+                        recordConnectionDiagnostics(address, connection.diagnostics, failed = false, sessionId = connection.sessionId)
                     }
                     mutex.withLock {
                         if (connections[address] === connection) {
@@ -318,5 +469,43 @@ class AapConnectionManager @Inject constructor(
 data class AapDisconnectEvent(
     val address: BluetoothAddress,
     val wasEverReady: Boolean,
-    val failureReason: AapFailureReason = AapFailureReason.NONE,
 )
+
+enum class AapRenewReason(val limit: Int) {
+    /** User-triggered manual refresh/retry; always allowed. */
+    USER(Int.MAX_VALUE),
+    /** Completely silent AAP channel; up to 2 automatic rebuilds per system connection. */
+    SILENT(2),
+    /** Explicitly displaced by another host app (0x0002); at most 1 automatic rebuild per system connection. */
+    TAKEN(1),
+    /** Partial packets arrived without any earbud battery; at most 1 automatic rebuild per system connection. */
+    NO_BATTERY(1),
+}
+
+enum class AapProbeOutcome {
+    ALIVE,
+    REBUILD_REQUESTED,
+    BUDGET_EXHAUSTED,
+    RECOVERY_TRIGGERED,
+}
+
+data class AapRebuildRequest(
+    val address: BluetoothAddress,
+    val reason: AapRenewReason,
+    val sourceSessionId: Long,
+)
+
+/** Per-system-connection budget preserved across AAP rebuilds; reset on new BT connection or manual retry. */
+internal class AapRenewBudget {
+    private val used = ConcurrentHashMap<AapRenewReason, Int>()
+
+    fun take(reason: AapRenewReason): Boolean {
+        if (reason == AapRenewReason.USER) return true
+        val count = used.merge(reason, 1, Int::plus) ?: 1
+        return count <= reason.limit
+    }
+
+    fun usedCount(reason: AapRenewReason): Int = used[reason] ?: 0
+
+    fun reset() = used.clear()
+}

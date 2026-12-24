@@ -35,6 +35,7 @@ import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import eu.darken.capod.main.ui.MainActivity
+import eu.darken.capod.main.ui.quickpanel.QuickControlActivity
 
 @Composable
 fun GlanceAncWidgetContent(
@@ -47,10 +48,21 @@ fun GlanceAncWidgetContent(
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
     )
+    val openPanel = actionStartActivity(
+        QuickControlActivity.createIntent(
+            context = context,
+            profileId = state.profileId,
+            source = QuickControlActivity.SOURCE_ANC_WIDGET,
+            discriminator = appWidgetId,
+        )
+    )
 
     when (state) {
-        is AncWidgetRenderState.Active -> GlanceAncActive(state, appWidgetId)
-        is AncWidgetRenderState.Message -> GlanceAncMessage(state, GlanceModifier.clickable(openApp))
+        is AncWidgetRenderState.Active -> GlanceAncActive(state, appWidgetId, openPanelAction = openPanel)
+        is AncWidgetRenderState.Message -> {
+            val action = if (state.profileId != null) openPanel else openApp
+            GlanceAncMessage(state, GlanceModifier.clickable(action))
+        }
     }
 }
 
@@ -58,6 +70,7 @@ fun GlanceAncWidgetContent(
 private fun GlanceAncActive(
     state: AncWidgetRenderState.Active,
     appWidgetId: Int,
+    openPanelAction: androidx.glance.action.Action,
 ) {
     val textColor = fixedAncColor(state.resolvedTextColor)
     val iconColor = fixedAncColor(state.resolvedIconColor)
@@ -75,7 +88,12 @@ private fun GlanceAncActive(
             AncLayout.QUAD_CORNERS -> AncQuadCorners(state.modes, state.resolvedIconColor, state.resolvedActiveColor, state.resolvedOnActiveColor, appWidgetId)
         }
         if (showDeviceLabel) {
-            GlanceAncDeviceLabel(state.deviceLabel, state.theme.showDeviceLabel, state.resolvedTextColor)
+            GlanceAncDeviceLabel(
+                label = state.deviceLabel,
+                visible = state.theme.showDeviceLabel,
+                textColor = state.resolvedTextColor,
+                clickModifier = GlanceModifier.clickable(openPanelAction),
+            )
         }
     }
 }
@@ -535,6 +553,7 @@ private fun GlanceAncDeviceLabel(
     label: String?,
     visible: Boolean,
     textColor: Int,
+    clickModifier: GlanceModifier = GlanceModifier,
 ) {
     if (visible && label != null) {
         Text(
@@ -546,7 +565,7 @@ private fun GlanceAncDeviceLabel(
                 textAlign = TextAlign.Center,
             ),
             maxLines = 1,
-            modifier = GlanceModifier.padding(top = 8.dp),
+            modifier = clickModifier.padding(top = 8.dp),
         )
     }
 }

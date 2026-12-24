@@ -17,6 +17,7 @@ import kotlin.reflect.KClass
 class DefaultAapDeviceProfile(
     private val model: PodModel = PodModel.UNKNOWN,
 ) : AapDeviceProfile {
+    override val supportsAncControl: Boolean get() = model.features.hasAncControl
     override val supportsAllowOffOption: Boolean get() = model.features.hasAllowOffOption
     private val sensorSequence = java.util.concurrent.atomic.AtomicInteger(0)
     private val remoteHidGeneration = java.util.concurrent.atomic.AtomicInteger(0)
@@ -121,7 +122,7 @@ class DefaultAapDeviceProfile(
 
     override fun encodeCommand(command: AapCommand): ByteArray = when (command) {
         is AapCommand.SetCustomEq -> byteArrayOf(
-            0x04, 0x00, 0x04, 0x00, 0x63, 0x00, 0x05, 0x00, 0x01,
+            0x04, 0x00, 0x04, 0x00, 0x63, 0x00, 0x05, 0x00, command.value.headerVersion.toByte(),
             command.value.state.toByte(), command.value.low.toByte(),
             command.value.mid.toByte(), command.value.high.toByte(),
         )
@@ -160,9 +161,15 @@ class DefaultAapDeviceProfile(
     override fun decodeSetting(message: AapMessage): Pair<KClass<out AapSetting>, AapSetting>? {
         if (message.commandType == AapMessageType.CUSTOM_EQ.value) {
             val p = message.payload
-            // The length is LE16 (5), followed by version (1), state (1..2), low, mid, high (0..100).
-            // Allow trailing bytes (p.size >= 7) for newer firmware extensions while keeping strict field validation.
-            if (p.size < 7 || p[0] != 5.toByte() || p[1] != 0.toByte() || p[2] != 1.toByte()) return null
+            // The length is LE16 (5), followed by version h0 (observed as 1 across captures),
+            // state (1..2), low, mid, high (0..100). Allow trailing bytes (p.size >= 7) for newer
+            // firmware extensions while keeping strict field validation.
+            if (p.size < 7 || p[0] != 5.toByte() || p[1] != 0.toByte()) return null
+            val h0 = p[2].toInt() and 0xFF
+            if (h0 != 1) {
+                log(TAG, INFO) { "CustomEq 0x63 rejected unexpected header h0=0x${"%02X".format(h0)} len=${p.size}" }
+                return null
+            }
             val state = p[3].toInt() and 0xFF
             val low = p[4].toInt() and 0xFF
             val mid = p[5].toInt() and 0xFF
@@ -172,7 +179,7 @@ class DefaultAapDeviceProfile(
                 val tail = p.copyOfRange(7, p.size).joinToString(" ") { "%02X".format(it) }
                 log(TAG, INFO) { "CustomEq 0x63 decoded with ${p.size - 7} trailing byte(s): [$tail]" }
             }
-            return AapSetting.CustomEq::class to AapSetting.CustomEq(state, low, mid, high)
+            return AapSetting.CustomEq::class to AapSetting.CustomEq(state, low, mid, high, headerVersion = h0)
         }
         // Primary pod identity (push-only, fires on mic/primary swap)
         if (message.commandType == AapMessageType.BUD_ROLE.value) {

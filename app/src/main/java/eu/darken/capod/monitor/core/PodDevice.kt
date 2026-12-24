@@ -105,6 +105,18 @@ data class PodDevice(
     /** True when at least one live data source (BLE or AAP) is present. */
     val isLive: Boolean get() = ble != null || aap != null
 
+    /** Explicit channel separation helpers (audio vs BLE vs AAP control vs freshness). */
+    val isAudioConnected: Boolean get() = isSystemConnected
+    val hasLiveBle: Boolean get() = ble != null
+    val hasFreshEarbudBattery: Boolean
+        get() = listOfNotNull(batteryLeftReading, batteryRightReading, batteryHeadsetReading)
+            .any { !it.isHistorical }
+    val aapSessionId: Long get() = aap?.telemetry?.sessionId ?: 0L
+    val isModeChaseExhausted: Boolean get() = aap?.telemetry?.modeChaseExhausted == true
+    val lastAncOutcome: AapPodState.ControlOutcome? get() = aap?.lastAncOutcome
+    val latestFieldUpdatedAt: Instant?
+        get() = (allBatteryReadings.mapNotNull { it.sampledAt } + listOfNotNull(ble?.seenLastAt, aap?.lastMessageAt)).maxOrNull()
+
     // Capabilities from Model.Features
     val hasCase: Boolean get() = model.features.hasCase
     val hasDualPods: Boolean get() = model.features.hasDualPods

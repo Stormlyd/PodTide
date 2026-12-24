@@ -160,7 +160,11 @@ internal class AapAncController {
     ): AapPodState {
         val updated = podState.withSetting(key, value).copy(lastMessageAt = now)
         return if (isRecentAncSend && updated.pendingAncMode == value.current) {
-            updated.copy(pendingAncMode = null)
+            updated.copy(
+                pendingAncMode = null,
+                lastAncOutcome = AapPodState.ControlOutcome.CONFIRMED,
+                lastAncOutcomeAt = now,
+            )
         } else {
             updated
         }

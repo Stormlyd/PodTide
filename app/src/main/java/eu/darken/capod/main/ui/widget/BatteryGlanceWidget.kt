@@ -138,6 +138,7 @@ class BatteryGlanceWidget : GlanceAppWidget() {
                     layout = layout,
                     estimate = device?.let { d -> inputs.rawEstimate?.takeFor(d) },
                     phoneBattery = inputs.phoneBattery,
+                    profileId = config.profileId,
                 )
             } else {
                 WidgetRenderState.Message(
@@ -150,7 +151,7 @@ class BatteryGlanceWidget : GlanceAppWidget() {
                 )
             }
 
-            GlanceWidgetContent(state = state, context = context)
+            GlanceWidgetContent(state = state, context = context, appWidgetId = appWidgetId)
         }
     }
 

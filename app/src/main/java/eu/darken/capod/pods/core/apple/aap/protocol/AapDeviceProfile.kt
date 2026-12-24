@@ -13,6 +13,9 @@ import kotlin.reflect.KClass
  */
 interface AapDeviceProfile {
 
+    /** Whether this model supports Active Noise Control / Listening Mode switching. */
+    val supportsAncControl: Boolean get() = false
+
     /** Whether this model supports Allow Off Option (setting 0x34) to unlock ANC OFF mode. */
     val supportsAllowOffOption: Boolean get() = false
 

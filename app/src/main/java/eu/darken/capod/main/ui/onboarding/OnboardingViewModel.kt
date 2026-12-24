@@ -27,6 +27,9 @@ class OnboardingViewModel @Inject constructor(
 
     fun finishOnboarding() = launch {
         log(TAG, INFO) { "finishOnboarding()" }
+        if (generalSettings.ancTileClickActionRaw.valueBlocking == null) {
+            generalSettings.ancTileClickActionRaw.valueBlocking = eu.darken.capod.main.core.AncTileClickAction.OPEN_PANEL.name
+        }
         generalSettings.isOnboardingDone.valueBlocking = true
         navTo(Nav.Main.Overview, popUpTo = Nav.Main.Onboarding, inclusive = true)
     }

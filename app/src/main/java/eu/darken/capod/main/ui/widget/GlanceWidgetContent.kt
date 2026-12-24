@@ -34,6 +34,7 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import eu.darken.capod.R
 import eu.darken.capod.main.ui.MainActivity
+import eu.darken.capod.main.ui.quickpanel.QuickControlActivity
 import eu.darken.capod.pods.core.apple.ble.isKnownBattery
 import kotlin.math.roundToInt
 
@@ -41,17 +42,29 @@ import kotlin.math.roundToInt
 fun GlanceWidgetContent(
     state: WidgetRenderState,
     context: Context,
+    appWidgetId: Int = 0,
 ) {
     val openApp = actionStartActivity(
         Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
     )
+    val openPanel = actionStartActivity(
+        QuickControlActivity.createIntent(
+            context = context,
+            profileId = state.profileId,
+            source = QuickControlActivity.SOURCE_BATTERY_WIDGET,
+            discriminator = appWidgetId,
+        )
+    )
 
     when (state) {
-        is WidgetRenderState.DualPod -> GlanceDualPod(state, context, GlanceModifier.clickable(openApp))
-        is WidgetRenderState.SinglePod -> GlanceSinglePod(state, context, GlanceModifier.clickable(openApp))
-        is WidgetRenderState.Message -> GlanceMessage(state, context, GlanceModifier.clickable(openApp))
+        is WidgetRenderState.DualPod -> GlanceDualPod(state, context, GlanceModifier.clickable(openPanel))
+        is WidgetRenderState.SinglePod -> GlanceSinglePod(state, context, GlanceModifier.clickable(openPanel))
+        is WidgetRenderState.Message -> {
+            val action = if (state.profileId != null) openPanel else openApp
+            GlanceMessage(state, context, GlanceModifier.clickable(action))
+        }
         is WidgetRenderState.Loading -> GlanceLoading(state, context, GlanceModifier.clickable(openApp))
     }
 }

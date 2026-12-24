@@ -22,6 +22,7 @@ import eu.darken.capod.common.debug.logging.log
 import eu.darken.capod.common.debug.logging.logTag
 import eu.darken.capod.common.notifications.PendingIntentCompat
 import eu.darken.capod.main.ui.MainActivity
+import eu.darken.capod.main.ui.quickpanel.QuickControlActivity
 import eu.darken.capod.monitor.core.PodDevice
 import eu.darken.capod.monitor.core.battery.BatteryEstimate
 import eu.darken.capod.pods.core.apple.PodModel
@@ -116,6 +117,11 @@ class MonitorNotifications @Inject constructor(
             setCustomBigContentView(notificationViewFactory.createBigContentView(device, estimate))
             setContentTitle(headerTitle)
             setSubText(null)
+            addAction(
+                R.drawable.ic_anc_on,
+                context.getString(R.string.quick_panel_notification_action),
+                createQuickPanelPendingIntent(device.profileId),
+            )
             val batteryIcon = if (showBatteryInStatusBar) {
                 device.statusBarBatteryPercent()?.let { batteryIcon(it) }
             } else {
@@ -133,6 +139,22 @@ class MonitorNotifications @Inject constructor(
             )
             log(TAG, VERBOSE) { "updatingNotification(): $device" }
         }
+    }
+
+    private fun createQuickPanelPendingIntent(profileId: String?): PendingIntent {
+        val requestCode = QUICK_PANEL_REQUEST_CODE_BASE + ((profileId?.hashCode() ?: 0) and 0x7FFF)
+        val intent = QuickControlActivity.createIntent(
+            context = context,
+            profileId = profileId,
+            source = QuickControlActivity.SOURCE_NOTIFICATION,
+            discriminator = requestCode,
+        )
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            intent,
+            PendingIntentCompat.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
     }
 
     private fun batteryIcon(percent: Int): IconCompat {
@@ -197,6 +219,7 @@ class MonitorNotifications @Inject constructor(
         internal const val NOTIFICATION_ID = 1
         internal const val NOTIFICATION_ID_CONNECTED = 2
         private const val PENDING_INTENT_REQUEST_CODE = 0
+        private const val QUICK_PANEL_REQUEST_CODE_BASE = 2000
         private const val STATUS_BAR_ICON_DP = 24
 
         fun ensureChannel(context: Context) {

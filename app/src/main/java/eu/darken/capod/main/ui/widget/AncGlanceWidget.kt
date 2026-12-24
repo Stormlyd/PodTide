@@ -134,6 +134,7 @@ class AncGlanceWidget : GlanceAppWidget() {
                     hasConfiguredProfile = config.profileId != null,
                     profileLabel = inputs.profileLabel,
                     layout = layout,
+                    profileId = config.profileId,
                 )
             } else {
                 AncWidgetRenderState.Message(

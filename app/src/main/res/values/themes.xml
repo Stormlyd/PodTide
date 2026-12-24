@@ -49,6 +49,20 @@
 
     </style>
 
+    <style name="AppThemeQuickPanel" parent="AppTheme">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.32</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item tools:targetApi="29" name="android:enforceNavigationBarContrast">false</item>
+        <item tools:targetApi="29" name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
     <style name="AppThemeSplash" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">#3f7aff</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/splash_screen</item>

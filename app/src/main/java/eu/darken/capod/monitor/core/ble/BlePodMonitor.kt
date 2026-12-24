@@ -30,7 +30,9 @@ import eu.darken.capod.pods.core.apple.ble.protocol.ProximityPairing
 import eu.darken.capod.profiles.core.DeviceProfilesRepo
 import eu.darken.capod.profiles.core.currentProfiles
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
@@ -105,6 +107,30 @@ class BlePodMonitor @Inject constructor(
     private val _lastScanIssue = MutableStateFlow<String?>(null)
     val lastScanIssue: StateFlow<String?> = _lastScanIssue
 
+    /** Bounded foreground supplement scan deadline (elapsedRealtime ms) when READY AAP lacks battery. */
+    private val batterySupplementActive = MutableStateFlow(false)
+    private var batterySupplementJob: kotlinx.coroutines.Job? = null
+
+    fun requestForegroundBatterySupplement(timeoutMs: Long = BATTERY_SUPPLEMENT_TIMEOUT_MS) {
+        if (batterySupplementActive.value) return
+        log(TAG) { "Starting bounded foreground BLE battery supplement scan (max ${timeoutMs}ms)" }
+        batterySupplementActive.value = true
+        batterySupplementJob?.cancel()
+        batterySupplementJob = appScope.launch {
+            try {
+                delay(timeoutMs)
+            } finally {
+                batterySupplementActive.value = false
+            }
+        }
+    }
+
+    fun cancelForegroundBatterySupplement() {
+        batterySupplementJob?.cancel()
+        batterySupplementJob = null
+        batterySupplementActive.value = false
+    }
+
     fun clearScanIssue() {
         _lastScanIssue.value = null
     }
@@ -148,8 +174,8 @@ class BlePodMonitor @Inject constructor(
         bluetoothManager.isBluetoothEnabled,
         profilesRepo.profiles,
         audioAndControl,
-        unfilteredOverride,
-    ) { missing, enabled, profiles, (connected, aapStates), troubleshooting ->
+        combine(unfilteredOverride, batterySupplementActive) { u, b -> u to b },
+    ) { missing, enabled, profiles, (connected, aapStates), (troubleshooting, batterySupplement) ->
         val ready = missing.isEmpty() && enabled
         val addresses = profiles.mapNotNull { it.address?.takeIf(String::isNotBlank) }
         val allConnected = addresses.isNotEmpty() && addresses.all { address ->
@@ -165,8 +191,16 @@ class BlePodMonitor @Inject constructor(
                     state.connectionState == AapPodState.ConnectionState.READY
             }
         }
-        // An explicit troubleshooting scan must still work while the audio device is connected.
-        ready to (!(allConnected && allControlled) || troubleshooting)
+        val anyReadyMissingBattery = addresses.any { address ->
+            val st = aapStates.entries.firstOrNull { it.key.equals(address, ignoreCase = true) }?.value
+            st != null && st.connectionState == AapPodState.ConnectionState.READY && !st.hasAnyEarbudBattery
+        }
+        if (batterySupplement && !anyReadyMissingBattery) {
+            cancelForegroundBatterySupplement()
+        }
+        val needBatterySupplement = batterySupplement && anyReadyMissingBattery
+        // An explicit troubleshooting scan or bounded foreground battery supplement still runs while connected.
+        ready to (!(allConnected && allControlled) || troubleshooting || needBatterySupplement)
     }
         .distinctUntilChanged()
         .flatMapLatest { (isReady, shouldScan) ->
@@ -391,5 +425,6 @@ class BlePodMonitor @Inject constructor(
         // 2s retry rung while still letting fresher non-case frames refresh timestamps before
         // IdleReconnectPolicy's 5s cutoff.
         private val CASE_CONTEXT_PREFERENCE_WINDOW = Duration.ofMillis(3_500)
+        internal const val BATTERY_SUPPLEMENT_TIMEOUT_MS = 15_000L
     }
 }

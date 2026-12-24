@@ -7,12 +7,31 @@ package eu.darken.capod.pods.core.apple.aap.protocol
  */
 sealed class AapSetting {
     /** Upstream three-band custom EQ (0x63), independent of hearing-aid PME (0x53). */
-    data class CustomEq(val state: Int, val low: Int, val mid: Int, val high: Int) : AapSetting() {
+    data class CustomEq(
+        val state: Int,
+        val low: Int,
+        val mid: Int,
+        val high: Int,
+        val headerVersion: Int = 1,
+    ) : AapSetting() {
         init {
             require(state == 1 || state == 2) { "Custom EQ state must be 1 or 2" }
             require(low in 0..100 && mid in 0..100 && high in 0..100) { "Custom EQ bands must be 0..100" }
+            require(headerVersion in 0..255) { "Custom EQ header version must be 0..255" }
         }
         val isEnabled: Boolean get() = state == 2
+
+        fun matchesExact(other: CustomEq): Boolean =
+            state == other.state && (!isEnabled || (low == other.low && mid == other.mid && high == other.high))
+
+        fun matchesWithinTolerance(other: CustomEq, tolerance: Int = 1): Boolean =
+            state == other.state && (
+                !isEnabled || (
+                    kotlin.math.abs(low - other.low) <= tolerance &&
+                        kotlin.math.abs(mid - other.mid) <= tolerance &&
+                        kotlin.math.abs(high - other.high) <= tolerance
+                    )
+                )
     }
 
     data class AncMode(

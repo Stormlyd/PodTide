@@ -64,3 +64,26 @@ val PodDevice.visibleAncModes: List<AapSetting.AncMode.Value>
             allowOffEnabled = resolvedAllowOffEnabled,
         )
     }
+
+/**
+ * Expected listening modes inferred from model hardware capabilities when [PodDevice.ancMode] has
+ * not yet been reported by the earbuds. Allows UI cards and the quick panel to keep the mode
+ * layout visible (with zero false active highlight) while waiting for the first report.
+ */
+val PodDevice.displayAncModes: List<AapSetting.AncMode.Value>
+    get() {
+        val live = visibleAncModes
+        if (live.isNotEmpty()) return live
+        if (!hasAncControl) return emptyList()
+        val inferred = buildList {
+            add(AapSetting.AncMode.Value.OFF)
+            add(AapSetting.AncMode.Value.TRANSPARENCY)
+            if (hasAdaptiveAudioNoise) add(AapSetting.AncMode.Value.ADAPTIVE)
+            add(AapSetting.AncMode.Value.ON)
+        }
+        return visibleAncModes(
+            supportedModes = inferred,
+            cycleMask = resolvedAncCycleMask,
+            allowOffEnabled = resolvedAllowOffEnabled,
+        )
+    }

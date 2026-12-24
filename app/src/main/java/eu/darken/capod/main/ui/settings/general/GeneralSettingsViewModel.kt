@@ -13,6 +13,7 @@ import eu.darken.capod.common.theming.ThemeStyle
 import eu.darken.capod.common.uix.ViewModel4
 import eu.darken.capod.common.upgrade.UpgradeRepo
 import eu.darken.capod.common.upgrade.isProForUi
+import eu.darken.capod.main.core.AncTileClickAction
 import eu.darken.capod.main.core.GeneralSettings
 import eu.darken.capod.main.core.themeState
 import eu.darken.capod.main.core.popUpStylePolicy
@@ -51,6 +52,7 @@ class GeneralSettingsViewModel @Inject constructor(
         val showLiveBatteryInNotification: Boolean = false,
         val monitoringEnabled: Boolean = true,
         val showIdleNotification: Boolean = true,
+        val ancTileClickAction: AncTileClickAction = AncTileClickAction.OPEN_PANEL,
     )
 
     // Hard-locked = settled, error-free and no entitlement. Anything else (unsettled seed, error)
@@ -99,7 +101,14 @@ class GeneralSettingsViewModel @Inject constructor(
         state.copy(showBottomPopup = policy.showBottomPopup, showTopPopup = policy.showTopPopup)
     }.combine(generalSettings.showIdleMonitorNotification.flow) { state, idle ->
         state.copy(showIdleNotification = idle)
+    }.combine(generalSettings.ancTileClickAction) { state, tileAction ->
+        state.copy(ancTileClickAction = tileAction)
     }.asLiveState()
+
+    fun setAncTileClickAction(action: AncTileClickAction) {
+        log(TAG, INFO) { "setAncTileClickAction($action)" }
+        generalSettings.ancTileClickActionRaw.valueBlocking = action.name
+    }
 
     fun setShowIdleNotification(enabled: Boolean) {
         generalSettings.showIdleMonitorNotification.valueBlocking = enabled

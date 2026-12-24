@@ -41,6 +41,7 @@ object AncTileStateMapper {
             visible = visible,
             deviceLabel = device.label,
             deviceAddress = device.address,
+            profileId = device.profileId,
         )
     }
 }
@@ -67,6 +68,7 @@ sealed interface AncTileState {
         val visible: List<AapSetting.AncMode.Value>,
         val deviceLabel: String?,
         val deviceAddress: BluetoothAddress?,
+        val profileId: String? = null,
     ) : AncTileState
 }
 

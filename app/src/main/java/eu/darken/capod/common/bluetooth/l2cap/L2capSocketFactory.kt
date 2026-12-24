@@ -21,7 +21,7 @@ import javax.inject.Singleton
 /**
  * Creates BR/EDR L2CAP sockets for connecting to AirPods AAP (PSM 0x1001).
  *
- * Route priority (secure + Apple AAP SDP UUID first, matching GreenPods / LibrePods / podlink):
+ * Route priority (secure + Apple AAP SDP UUID first, matching GreenPods / LibrePods / podlink / AirPords):
  * 1. 7-arg hidden BluetoothSocket ctor (Android 16 QPR3 / Android 17):
  *    `(BluetoothAdapter, BluetoothDevice, TYPE_L2CAP, auth=true, encrypt=true, psm, uuid)`
  * 2. 6-arg hidden BluetoothSocket ctor:
@@ -32,6 +32,8 @@ import javax.inject.Singleton
  *    `(TYPE_L2CAP, fd=-1, auth=true, encrypt=true, BluetoothDevice, psm, uuid)`
  * 5. 7-arg device-first hidden BluetoothSocket ctor (fd = -1):
  *    `(BluetoothDevice, TYPE_L2CAP, fd=-1, auth=true, encrypt=true, psm, uuid)`
+ * 5b. Dynamic hidden BluetoothSocket constructor discovery (for Android 17+ / custom OEM ROMs
+ *    that add extra trailing parameters such as dataPath / maxPacketSize / flags)
  * 6. Hidden `BluetoothDevice.createL2capSocket(psm)` (secure)
  * 7. Hidden `BluetoothDevice.createInsecureL2capSocket(psm)` (insecure fallback)
  * 8. Public `BluetoothSocketSettings` API (only when PSM <= 255 or class is available)
@@ -73,92 +75,114 @@ open class L2capSocketFactory private constructor(
         val adapter = bluetoothManager?.adapter
         val parcelUuid = runCatching { ParcelUuid(APPLE_AAP_UUID) }.getOrNull()
 
+        val knownSignatures = mutableSetOf<List<Class<*>>>()
         val ordered = buildList {
-            // 1-5. Secure BluetoothSocket hidden constructors carrying Apple's AAP SDP UUID.
+            // 1-5. Known secure BluetoothSocket hidden constructors carrying Apple's AAP SDP UUID.
             if (adapter != null) {
+                val sig1 = listOf(
+                    BluetoothAdapter::class.java,
+                    BluetoothDevice::class.java,
+                    Int::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!,
+                    Int::class.javaPrimitiveType!!,
+                    ParcelUuid::class.java,
+                )
+                knownSignatures += sig1
                 add(
                     SocketRoute(ROUTE_CTOR7_ADAPTER_DEVICE, secure = true) {
                         invokeHiddenConstructor(
-                            paramTypes = arrayOf(
-                                BluetoothAdapter::class.java,
-                                BluetoothDevice::class.java,
-                                Int::class.javaPrimitiveType!!,
-                                Boolean::class.javaPrimitiveType!!,
-                                Boolean::class.javaPrimitiveType!!,
-                                Int::class.javaPrimitiveType!!,
-                                ParcelUuid::class.java,
-                            ),
+                            paramTypes = sig1.toTypedArray(),
                             args = arrayOf(adapter, device, TYPE_L2CAP, true, true, psm, parcelUuid),
                             routeName = ROUTE_CTOR7_ADAPTER_DEVICE,
                         )
                     }
                 )
             }
+            val sig2 = listOf(
+                Int::class.javaPrimitiveType!!,
+                Boolean::class.javaPrimitiveType!!,
+                Boolean::class.javaPrimitiveType!!,
+                BluetoothDevice::class.java,
+                Int::class.javaPrimitiveType!!,
+                ParcelUuid::class.java,
+            )
+            knownSignatures += sig2
             add(
                 SocketRoute(ROUTE_CTOR6_TYPE_FIRST, secure = true) {
                     invokeHiddenConstructor(
-                        paramTypes = arrayOf(
-                            Int::class.javaPrimitiveType!!,
-                            Boolean::class.javaPrimitiveType!!,
-                            Boolean::class.javaPrimitiveType!!,
-                            BluetoothDevice::class.java,
-                            Int::class.javaPrimitiveType!!,
-                            ParcelUuid::class.java,
-                        ),
+                        paramTypes = sig2.toTypedArray(),
                         args = arrayOf(TYPE_L2CAP, true, true, device, psm, parcelUuid),
                         routeName = ROUTE_CTOR6_TYPE_FIRST,
                     )
                 }
             )
+            val sig3 = listOf(
+                BluetoothDevice::class.java,
+                Int::class.javaPrimitiveType!!,
+                Boolean::class.javaPrimitiveType!!,
+                Boolean::class.javaPrimitiveType!!,
+                Int::class.javaPrimitiveType!!,
+                ParcelUuid::class.java,
+            )
+            knownSignatures += sig3
             add(
                 SocketRoute(ROUTE_CTOR6_DEVICE_FIRST, secure = true) {
                     invokeHiddenConstructor(
-                        paramTypes = arrayOf(
-                            BluetoothDevice::class.java,
-                            Int::class.javaPrimitiveType!!,
-                            Boolean::class.javaPrimitiveType!!,
-                            Boolean::class.javaPrimitiveType!!,
-                            Int::class.javaPrimitiveType!!,
-                            ParcelUuid::class.java,
-                        ),
+                        paramTypes = sig3.toTypedArray(),
                         args = arrayOf(device, TYPE_L2CAP, true, true, psm, parcelUuid),
                         routeName = ROUTE_CTOR6_DEVICE_FIRST,
                     )
                 }
             )
+            val sig4 = listOf(
+                Int::class.javaPrimitiveType!!,
+                Int::class.javaPrimitiveType!!,
+                Boolean::class.javaPrimitiveType!!,
+                Boolean::class.javaPrimitiveType!!,
+                BluetoothDevice::class.java,
+                Int::class.javaPrimitiveType!!,
+                ParcelUuid::class.java,
+            )
+            knownSignatures += sig4
             add(
                 SocketRoute(ROUTE_CTOR7_AOSP_FD, secure = true) {
                     invokeHiddenConstructor(
-                        paramTypes = arrayOf(
-                            Int::class.javaPrimitiveType!!,
-                            Int::class.javaPrimitiveType!!,
-                            Boolean::class.javaPrimitiveType!!,
-                            Boolean::class.javaPrimitiveType!!,
-                            BluetoothDevice::class.java,
-                            Int::class.javaPrimitiveType!!,
-                            ParcelUuid::class.java,
-                        ),
+                        paramTypes = sig4.toTypedArray(),
                         args = arrayOf(TYPE_L2CAP, UNBOUND_FD, true, true, device, psm, parcelUuid),
                         routeName = ROUTE_CTOR7_AOSP_FD,
                     )
                 }
             )
+            val sig5 = listOf(
+                BluetoothDevice::class.java,
+                Int::class.javaPrimitiveType!!,
+                Int::class.javaPrimitiveType!!,
+                Boolean::class.javaPrimitiveType!!,
+                Boolean::class.javaPrimitiveType!!,
+                Int::class.javaPrimitiveType!!,
+                ParcelUuid::class.java,
+            )
+            knownSignatures += sig5
             add(
                 SocketRoute(ROUTE_CTOR7_DEVICE_FD, secure = true) {
                     invokeHiddenConstructor(
-                        paramTypes = arrayOf(
-                            BluetoothDevice::class.java,
-                            Int::class.javaPrimitiveType!!,
-                            Int::class.javaPrimitiveType!!,
-                            Boolean::class.javaPrimitiveType!!,
-                            Boolean::class.javaPrimitiveType!!,
-                            Int::class.javaPrimitiveType!!,
-                            ParcelUuid::class.java,
-                        ),
+                        paramTypes = sig5.toTypedArray(),
                         args = arrayOf(device, TYPE_L2CAP, UNBOUND_FD, true, true, psm, parcelUuid),
                         routeName = ROUTE_CTOR7_DEVICE_FD,
                     )
                 }
+            )
+
+            // 5b. Dynamic hidden BluetoothSocket constructor fallback for new Android 17+ / OEM signatures.
+            addAll(
+                discoverDynamicBluetoothSocketRoutes(
+                    adapter = adapter,
+                    device = device,
+                    psm = psm,
+                    parcelUuid = parcelUuid,
+                    skipSignatures = knownSignatures,
+                )
             )
 
             // 6. Hidden BluetoothDevice.createL2capSocket(psm) — secure BR/EDR L2CAP
@@ -199,6 +223,97 @@ open class L2capSocketFactory private constructor(
             ordered.forEachIndexed { idx, route ->
                 if (idx != preferredIndex) add(route)
             }
+        }
+    }
+
+    private fun discoverDynamicBluetoothSocketRoutes(
+        adapter: BluetoothAdapter?,
+        device: BluetoothDevice,
+        psm: Int,
+        parcelUuid: ParcelUuid?,
+        skipSignatures: Set<List<Class<*>>>,
+    ): List<SocketRoute> {
+        HiddenApiBypass.ensureBluetoothExempted()
+        val constructors = runCatching {
+            BluetoothSocket::class.java.declaredConstructors.toList()
+        }.onFailure { e ->
+            log(TAG, VERBOSE) { "Dynamic BluetoothSocket constructor scan skipped: ${e::class.simpleName}: ${e.message}" }
+        }.getOrDefault(emptyList())
+
+        return buildDynamicConstructorRoutes(
+            constructors = constructors,
+            adapter = adapter,
+            device = device,
+            psm = psm,
+            parcelUuid = parcelUuid,
+            skipSignatures = skipSignatures,
+        ).map { spec ->
+            SocketRoute(name = spec.routeName, secure = true) {
+                invokeDynamicConstructor(spec) as BluetoothSocket
+            }
+        }
+    }
+
+    internal data class DynamicConstructorSpec(
+        val routeName: String,
+        val constructor: Constructor<*>,
+        val args: Array<Any?>,
+    )
+
+    internal fun buildDynamicConstructorRoutes(
+        constructors: List<Constructor<*>>,
+        adapter: BluetoothAdapter?,
+        device: BluetoothDevice,
+        psm: Int,
+        parcelUuid: ParcelUuid?,
+        skipSignatures: Set<List<Class<*>>> = emptySet(),
+    ): List<DynamicConstructorSpec> {
+        val sorted = constructors
+            .filter { ctor ->
+                val types = ctor.parameterTypes.toList()
+                BluetoothDevice::class.java in types && types !in skipSignatures
+            }
+            .sortedWith(
+                compareBy<Constructor<*>>(
+                    { ctor -> if (ParcelUuid::class.java in ctor.parameterTypes) 0 else 1 },
+                    { ctor -> ctor.parameterCount },
+                    { ctor -> formatConstructorSignature(ctor) },
+                )
+            )
+
+        val result = mutableListOf<DynamicConstructorSpec>()
+        for (ctor in sorted) {
+            val fillings = intFillingsFor(ctor, psm)
+            for (ints in fillings) {
+                val args = buildDynamicArgs(
+                    ctor = ctor,
+                    adapter = adapter,
+                    device = device,
+                    parcelUuid = parcelUuid,
+                    ints = ints,
+                ) ?: continue
+                val routeName = formatDynamicRouteName(ctor, ints)
+                result += DynamicConstructorSpec(
+                    routeName = routeName,
+                    constructor = ctor,
+                    args = args,
+                )
+            }
+        }
+        return result
+    }
+
+    internal fun invokeDynamicConstructor(spec: DynamicConstructorSpec): Any {
+        HiddenApiBypass.ensureBluetoothExempted()
+        return try {
+            spec.constructor.isAccessible = true
+            spec.constructor.newInstance(*spec.args)
+        } catch (e: InvocationTargetException) {
+            throw e.cause ?: IOException("${spec.routeName} failed", e)
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: ReflectiveOperationException) {
+            throw e
         }
     }
 
@@ -351,11 +466,64 @@ open class L2capSocketFactory private constructor(
         const val ROUTE_CTOR6_DEVICE_FIRST = "ctor6_device_first_l2cap_uuid"
         const val ROUTE_CTOR7_AOSP_FD = "ctor7_aosp_fd_l2cap_uuid"
         const val ROUTE_CTOR7_DEVICE_FD = "ctor7_device_fd_l2cap_uuid"
+        const val ROUTE_DYNAMIC_PREFIX = "dynamic_ctor_"
         const val ROUTE_CREATE_L2CAP_SECURE = "createL2capSocket"
         const val ROUTE_CREATE_L2CAP_INSECURE = "createInsecureL2capSocket"
         const val ROUTE_PUBLIC_SOCKET_SETTINGS = "BluetoothSocketSettings"
 
         internal fun formatConstructorSignature(ctor: Constructor<*>): String =
             ctor.parameterTypes.joinToString(prefix = "(", postfix = ")") { it.simpleName }
+
+        internal fun formatDynamicRouteName(ctor: Constructor<*>, ints: List<Int>): String =
+            "${ROUTE_DYNAMIC_PREFIX}${formatConstructorSignature(ctor)}_ints_${ints.joinToString("_")}"
+
+        /**
+         * Generates ordered candidate `int` fillings for unknown/future `BluetoothSocket` constructors:
+         * - 2 ints: `[TYPE_L2CAP, psm]`
+         * - >=3 ints: tries both classic `(type, fd=-1, ..., port, ...)` and modern
+         *   `(..., type, ..., port, ..., dataPath=0, maxPacketSize=0, ...)` layouts, prioritizing
+         *   the fd=-1 variant when the first two `int` parameters are adjacent.
+         */
+        internal fun intFillingsFor(ctor: Constructor<*>, psm: Int): List<List<Int>> {
+            val intIndices = ctor.parameterTypes.mapIndexedNotNull { index, type ->
+                index.takeIf { type == Int::class.javaPrimitiveType }
+            }
+            val n = intIndices.size
+            if (n < 2) return emptyList()
+            if (n == 2) return listOf(listOf(TYPE_L2CAP, psm))
+
+            val withFd = listOf(TYPE_L2CAP, UNBOUND_FD, psm) + List(n - 3) { 0 }
+            val trailingExtras = listOf(TYPE_L2CAP, psm) + List(n - 2) { 0 }
+            val hasAdjacentFirstTwoInts = intIndices[1] == intIndices[0] + 1
+            return if (hasAdjacentFirstTwoInts) {
+                listOf(withFd, trailingExtras)
+            } else {
+                listOf(trailingExtras, withFd)
+            }
+        }
+
+        internal fun buildDynamicArgs(
+            ctor: Constructor<*>,
+            adapter: BluetoothAdapter?,
+            device: BluetoothDevice,
+            parcelUuid: ParcelUuid?,
+            ints: List<Int>,
+        ): Array<Any?>? {
+            var intIdx = 0
+            var boolIdx = 0
+            val bools = listOf(true, true, false, false) // auth, encrypt, mitm, min16DigitPin
+            return Array(ctor.parameterCount) { i ->
+                when (ctor.parameterTypes[i]) {
+                    BluetoothAdapter::class.java -> adapter ?: return null
+                    BluetoothDevice::class.java -> device
+                    ParcelUuid::class.java -> parcelUuid
+                    Int::class.javaPrimitiveType -> ints.getOrElse(intIdx++) { 0 }
+                    Boolean::class.javaPrimitiveType -> bools.getOrElse(boolIdx++) { false }
+                    Long::class.javaPrimitiveType -> 0L
+                    String::class.java -> null
+                    else -> return null
+                }
+            }
+        }
     }
 }

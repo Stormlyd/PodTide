@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Test
@@ -200,6 +201,128 @@ class AapConnectionHandshakeTest : BaseTest() {
             val idxEq = opcodes.indexOf(0x63)
             (idxUnlock >= 0) shouldBe true
             (idxEq > idxUnlock) shouldBe true
+        } finally {
+            connection.disconnect()
+            wire.end()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `battery present without mode triggers single delayed mode chase and marks exhausted`() = runBlocking {
+        val wire = FakeWire()
+        val factory = mockk<L2capSocketFactory>(relaxed = true) {
+            every { candidateRoutes(any(), any()) } returns listOf(
+                L2capSocketFactory.SocketRoute("route_good", secure = true) { wire.socket },
+            )
+        }
+        val connection = AapConnection(
+            device = device,
+            profile = AapDeviceProfile.forModel(PodModel.AIRPODS_PRO3),
+            socketFactory = factory,
+            timeSource = TestTimeSource(),
+            handshakeStepDelayMs = 10L,
+            connectResponseWaitMs = 80L,
+            firstBatteryCheckMs = 80L,
+            secondCheckMs = 80L,
+            batteryChaseWaitMs = 80L,
+            modeChaseDelayMs = 120L,
+            probeWaitMs = 80L,
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val renewSignals = CopyOnWriteArrayList<AapConnection.SessionRenewSignal>()
+        scope.launch { connection.renewSignals.collect { renewSignals += it } }
+        try {
+            wire.receive(byteArrayOf(1, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+            // Single bud battery (left=80%, right/case missing) — must NOT trigger battery rebuild!
+            wire.receive(byteArrayOf(4, 0, 4, 0, 4, 0, 1, 4, 1, 80, 2, 1))
+
+            connection.connect(scope)
+            awaitUntil { connection.state.value.telemetry.modeChaseExhausted }
+
+            connection.state.value.hasAnyEarbudBattery shouldBe true
+            connection.state.value.telemetry.modeResubscribeCount shouldBe 1
+            connection.state.value.telemetry.modeChaseExhausted shouldBe true
+            // Missing right bud / case must never trigger a whole-session rebuild.
+            renewSignals.isEmpty() shouldBe true
+            // Never wrote a guessed ANC mode (opcode 0x09 with control 0x0D).
+            wire.writes.none { it.size >= 7 && it[4] == 0x09.toByte() && it[6] == 0x0D.toByte() } shouldBe true
+        } finally {
+            connection.disconnect()
+            wire.end()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `completely silent channel after ConnectResponse emits SILENT renew signal`() = runBlocking {
+        val wire = FakeWire()
+        val factory = mockk<L2capSocketFactory>(relaxed = true) {
+            every { candidateRoutes(any(), any()) } returns listOf(
+                L2capSocketFactory.SocketRoute("route_good", secure = true) { wire.socket },
+            )
+        }
+        val connection = AapConnection(
+            device = device,
+            profile = AapDeviceProfile.forModel(PodModel.AIRPODS_PRO3),
+            socketFactory = factory,
+            timeSource = TestTimeSource(),
+            handshakeStepDelayMs = 10L,
+            connectResponseWaitMs = 60L,
+            firstBatteryCheckMs = 60L,
+            secondCheckMs = 80L,
+            resubscribeDelayMs = 60L,
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val renewSignals = CopyOnWriteArrayList<AapConnection.SessionRenewSignal>()
+        scope.launch { connection.renewSignals.collect { renewSignals += it } }
+        try {
+            wire.receive(byteArrayOf(1, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+            connection.connect(scope)
+
+            awaitUntil { renewSignals.contains(AapConnection.SessionRenewSignal.SILENT) }
+            renewSignals shouldContain AapConnection.SessionRenewSignal.SILENT
+        } finally {
+            connection.disconnect()
+            wire.end()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `probeChannel reports ALIVE when new packet arrives and SILENT when unresponsive`() = runBlocking {
+        val wire = FakeWire()
+        val factory = mockk<L2capSocketFactory>(relaxed = true) {
+            every { candidateRoutes(any(), any()) } returns listOf(
+                L2capSocketFactory.SocketRoute("route_good", secure = true) { wire.socket },
+            )
+        }
+        val connection = AapConnection(
+            device = device,
+            profile = AapDeviceProfile.forModel(PodModel.AIRPODS_PRO3),
+            socketFactory = factory,
+            timeSource = TestTimeSource(),
+            handshakeStepDelayMs = 10L,
+            connectResponseWaitMs = 80L,
+            firstBatteryCheckMs = 5_000L,
+            modeChaseDelayMs = 5_000L,
+            probeWaitMs = 120L,
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            wire.receive(byteArrayOf(4, 0, 4, 0, 6, 0, 0, 0))
+            connection.connect(scope)
+            awaitUntil { connection.state.value.connectionState == AapPodState.ConnectionState.READY }
+
+            // No reply -> SILENT
+            connection.probeChannel(waitMs = 80L) shouldBe AapConnection.ProbeResult.SILENT
+
+            // Reply arrives during probe -> ALIVE
+            scope.launch {
+                delay(25L)
+                wire.receive(byteArrayOf(4, 0, 4, 0, 4, 0, 1, 4, 1, 88, 2, 1))
+            }
+            connection.probeChannel(waitMs = 300L) shouldBe AapConnection.ProbeResult.ALIVE
         } finally {
             connection.disconnect()
             wire.end()

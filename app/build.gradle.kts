@@ -225,6 +225,9 @@ dependencies {
     compileOnly("io.github.libxposed:api:101.0.0")
     implementation("io.github.libxposed:service:101.0.0")
 
+    // Official LSPosed HiddenApiBypass for non-root L2CAP hidden API reflection (Android 9–17+).
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
+
     addTesting()
 
     "gplayImplementation"("com.android.billingclient:billing:8.3.0")

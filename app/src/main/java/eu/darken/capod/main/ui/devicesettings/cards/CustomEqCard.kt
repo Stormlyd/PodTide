@@ -81,16 +81,18 @@ internal fun CustomEqBody(
     val report = device.customEq
     val confirmationRevision = device.aap?.customEqConfirmationRevision ?: 0L
     val pending = device.pendingCustomEq
-    LaunchedEffect(report, confirmationRevision, pending, device.customEqUnconfirmed) {
+    val sessionId = device.aapSessionId
+    LaunchedEffect(report, confirmationRevision, pending, device.customEqUnconfirmed, sessionId) {
         model.observe(
             report,
             confirmationRevision,
             pending = pending != null,
             unconfirmed = device.customEqUnconfirmed != null,
+            sessionId = sessionId,
         )
     }
     val draft = model.draft
-    val unchanged = report == draft
+    val unchanged = report != null && report.matchesExact(draft)
     val eqSupport = device.customEqSupport
     val bothInCase = device.aap?.aapEarDetection?.let {
         it.primaryPod == AapSetting.EarDetection.PodPlacement.IN_CASE &&
@@ -218,7 +220,7 @@ internal fun CustomEqBody(
             Button(
                 onClick = {
                     PodTideHaptics.confirm(hapticView)
-                    onApply(model.markApplying(confirmationRevision))
+                    onApply(model.markApplying(confirmationRevision, sessionId))
                 },
                 enabled = canApply,
                 shape = RoundedCornerShape(14.dp),

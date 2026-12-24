@@ -59,6 +59,7 @@ import eu.darken.capod.common.theming.ThemeColor
 import eu.darken.capod.common.theming.ThemeMode
 import eu.darken.capod.common.theming.ThemeState
 import eu.darken.capod.common.theming.ThemeStyle
+import eu.darken.capod.main.core.AncTileClickAction
 
 @Composable
 fun GeneralSettingsScreenHost(vm: GeneralSettingsViewModel = hiltViewModel()) {
@@ -87,6 +88,7 @@ fun GeneralSettingsScreenHost(vm: GeneralSettingsViewModel = hiltViewModel()) {
             onThemeModeSelected = { mode -> vm.setThemeMode(mode) },
             onThemeStyleSelected = { style -> vm.setThemeStyle(style) },
             onThemeColorSelected = { color -> vm.setThemeColor(color) },
+            onAncTileClickActionSelected = { action -> vm.setAncTileClickAction(action) },
             onUpgrade = { vm.launchUpgrade() },
             onOpenAppDetails = { SettingsHelpLauncher.openAppDetails(context) },
             onOpenFindDevices = { SettingsHelpLauncher.openFindDevices(context) },
@@ -111,6 +113,7 @@ fun GeneralSettingsScreen(
     onThemeModeSelected: (ThemeMode) -> Unit = {},
     onThemeStyleSelected: (ThemeStyle) -> Unit = {},
     onThemeColorSelected: (ThemeColor) -> Unit = {},
+    onAncTileClickActionSelected: (AncTileClickAction) -> Unit = {},
     onUpgrade: () -> Unit = {},
     modifier: Modifier = Modifier,
     selectedLanguage: AppLanguage = AppLanguage.SYSTEM,
@@ -332,6 +335,23 @@ fun GeneralSettingsScreen(
                             onCheckedChange = onKeepNotificationAfterDisconnectChanged,
                             enabled = state.showLiveBatteryInNotification && state.showConnectedNotification,
                             modifier = Modifier.padding(start = 16.dp),
+                        )
+                    },
+                )
+            }
+            item {
+                SettingsListPreferenceItem(
+                    icon = Icons.TwoTone.Notifications,
+                    title = stringResource(R.string.settings_tile_click_action_title),
+                    entries = AncTileClickAction.entries,
+                    selectedEntry = state.ancTileClickAction,
+                    onEntrySelected = onAncTileClickActionSelected,
+                    entryLabel = { action ->
+                        stringResource(
+                            when (action) {
+                                AncTileClickAction.OPEN_PANEL -> R.string.settings_tile_click_action_panel
+                                AncTileClickAction.CYCLE_MODE -> R.string.settings_tile_click_action_cycle
+                            }
                         )
                     },
                 )

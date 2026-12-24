@@ -50,7 +50,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import eu.darken.capod.R
 import eu.darken.capod.common.SystemTimeSource
+import eu.darken.capod.common.appleui.AppleCardMetrics
 import eu.darken.capod.common.appleui.AppleTokens
+import eu.darken.capod.common.appleui.AppleTypography
+import eu.darken.capod.common.appleui.appleFloatingShadow
 import eu.darken.capod.common.appleui.tabularNumbers
 import eu.darken.capod.common.compose.Preview2
 import eu.darken.capod.common.compose.PreviewWrapper
@@ -91,6 +94,7 @@ fun SinglePodsCard(
     onToggleCollapse: (() -> Unit)? = null,
     onAncModeChange: ((AapSetting.AncMode.Value) -> Unit)? = null,
     onAdaptiveNoiseChange: ((Int) -> Unit)? = null,
+    onRefreshStatus: (() -> Unit)? = null,
     onUpgrade: (() -> Unit)? = null,
     onDeviceSettings: (() -> Unit)? = null,
     onEditProfile: (() -> Unit)? = null,
@@ -103,11 +107,13 @@ fun SinglePodsCard(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .animateContentSize(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(26.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .appleFloatingShadow(palette.isDark, AppleCardMetrics.OuterShape),
+            shape = AppleCardMetrics.OuterShape,
             color = palette.cardSurface,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
@@ -209,6 +215,7 @@ fun SinglePodsCard(
                 device = device,
                 onAncModeChange = onAncModeChange,
                 onAdaptiveNoiseChange = onAdaptiveNoiseChange,
+                onRefreshStatus = onRefreshStatus,
             )
         }
 
@@ -259,8 +266,8 @@ private fun SinglePodsStageExpanded(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (!device.isLive) Modifier.alpha(0.68f) else Modifier),
-        shape = RoundedCornerShape(18.dp),
+            .then(if (!device.isLive && !device.isAudioConnected) Modifier.alpha(0.68f) else Modifier),
+        shape = AppleCardMetrics.InnerShape,
         color = if (palette.isDark) palette.recessedTrack else Color(0xFFF6F6FA),
         tonalElevation = 0.dp,
     ) {

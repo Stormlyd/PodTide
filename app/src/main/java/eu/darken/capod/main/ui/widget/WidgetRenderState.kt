@@ -27,6 +27,7 @@ sealed class WidgetRenderState {
     @get:ColorInt abstract val resolvedIconColor: Int
     abstract val layout: BatteryLayout
     abstract val phoneBattery: PhoneBatteryState?
+    abstract val profileId: String?
 
     data class DualPod(
         override val theme: WidgetTheme,
@@ -49,6 +50,7 @@ sealed class WidgetRenderState {
         val casePercent: Float,
         val caseCharging: Boolean,
         override val phoneBattery: PhoneBatteryState? = null,
+        override val profileId: String? = null,
     ) : WidgetRenderState()
 
     data class SinglePod(
@@ -65,6 +67,7 @@ sealed class WidgetRenderState {
         val worn: Boolean,
         val estimate: String?,
         override val phoneBattery: PhoneBatteryState? = null,
+        override val profileId: String? = null,
     ) : WidgetRenderState()
 
     data class Message(
@@ -76,6 +79,7 @@ sealed class WidgetRenderState {
         val primaryText: String,
         val secondaryText: String? = null,
         override val phoneBattery: PhoneBatteryState? = null,
+        override val profileId: String? = null,
     ) : WidgetRenderState()
 
     data class Loading(
@@ -85,6 +89,7 @@ sealed class WidgetRenderState {
         @ColorInt override val resolvedIconColor: Int,
         override val layout: BatteryLayout,
         override val phoneBattery: PhoneBatteryState? = null,
+        override val profileId: String? = null,
     ) : WidgetRenderState()
 
     companion object {
@@ -101,17 +106,17 @@ sealed class WidgetRenderState {
             resolvedIconColor = iconColor,
             layout = layout,
             deviceLabel = "My AirPods Pro",
-            leftIcon = R.drawable.device_airpods_pro2_left,
+            leftIcon = R.drawable.popup_pro_earbud,
             leftPercent = 0.85f,
             leftCharging = false,
             leftInEar = true,
             leftEstimate = "4h 55m",
-            rightIcon = R.drawable.device_airpods_pro2_right,
+            rightIcon = R.drawable.popup_pro_earbud,
             rightPercent = 0.92f,
             rightCharging = true,
             rightInEar = false,
             rightEstimate = "25m",
-            caseIcon = R.drawable.device_airpods_pro2_case,
+            caseIcon = R.drawable.popup_pro_case,
             casePercent = 1.0f,
             caseCharging = false,
         )
@@ -129,7 +134,7 @@ sealed class WidgetRenderState {
             resolvedIconColor = iconColor,
             layout = layout,
             deviceLabel = "My AirPods Max",
-            headsetIcon = R.drawable.device_airpods_max,
+            headsetIcon = R.drawable.popup_pro_hero,
             percent = 0.72f,
             batteryIcon = R.drawable.ic_baseline_battery_3_bar_24,
             charging = false,

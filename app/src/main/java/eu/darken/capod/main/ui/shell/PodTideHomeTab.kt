@@ -50,6 +50,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -151,6 +152,7 @@ fun PodTideHomeTab(
     onReviewNow: (() -> Unit)?,
     onReviewDismiss: () -> Unit,
     bottomContentPadding: PaddingValues,
+    isRefreshing: Boolean = false,
     onRetryAap: ((PodDevice) -> Unit)? = null,
 ) {
     val palette = AppleTokens.palette
@@ -174,16 +176,21 @@ fun PodTideHomeTab(
             ?: state.visibleProfiledDevices.firstOrNull()
     }
 
-    LazyColumn(
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = { activeDevice?.let { onRetryAap?.invoke(it) } },
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvas)
             .statusBarsPadding(),
-        contentPadding = PaddingValues(
-            top = 4.dp,
-            bottom = bottomContentPadding.calculateBottomPadding() + 92.dp,
-        ),
     ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                top = 4.dp,
+                bottom = bottomContentPadding.calculateBottomPadding() + 92.dp,
+            ),
+        ) {
         // 1. Apple Large Header
         item(key = "home_header") {
             ApplePageHeader(
@@ -318,6 +325,7 @@ fun PodTideHomeTab(
                             batteryEstimate = state.estimateFor(activeDevice),
                             onAncModeChange = { mode -> onAncModeChange(activeDevice, mode) },
                             onAdaptiveNoiseChange = { level -> onAdaptiveNoiseChange(activeDevice, level) },
+                            onRefreshStatus = onRetryAap?.let { retry -> { retry(activeDevice) } },
                             onUpgrade = onUpgrade,
                             onDeviceSettings = onOpenControlsTab,
                             onEditProfile = { onEditProfile(activeDevice) },
@@ -332,6 +340,7 @@ fun PodTideHomeTab(
                             batteryEstimate = state.estimateFor(activeDevice),
                             onAncModeChange = { mode -> onAncModeChange(activeDevice, mode) },
                             onAdaptiveNoiseChange = { level -> onAdaptiveNoiseChange(activeDevice, level) },
+                            onRefreshStatus = onRetryAap?.let { retry -> { retry(activeDevice) } },
                             onUpgrade = onUpgrade,
                             onDeviceSettings = onOpenControlsTab,
                             onEditProfile = { onEditProfile(activeDevice) },
@@ -454,6 +463,7 @@ fun PodTideHomeTab(
                 }
             }
         }
+    }
     }
 
     // Apple ModalBottomSheet for Custom 3-band EQ

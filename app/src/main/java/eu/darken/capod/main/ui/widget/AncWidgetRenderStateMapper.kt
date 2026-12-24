@@ -18,12 +18,14 @@ object AncWidgetRenderStateMapper {
         hasConfiguredProfile: Boolean,
         profileLabel: String?,
         layout: AncLayout,
+        profileId: String? = null,
     ): AncWidgetRenderState {
         val bgColor = WidgetRenderStateMapper.resolvedBgColor(context, theme)
         val textColor = WidgetRenderStateMapper.resolvedTextColor(context, theme)
         val iconColor = WidgetRenderStateMapper.resolvedIconColor(context, theme)
         val activeColor = WidgetRenderStateMapper.resolveThemeColor(context, com.google.android.material.R.attr.colorSecondaryContainer)
         val onActiveColor = WidgetRenderStateMapper.resolveThemeColor(context, com.google.android.material.R.attr.colorOnSecondaryContainer)
+        val targetProfileId = profileId ?: device?.profileId
 
         return when {
             !isPro -> AncWidgetRenderState.Message(
@@ -47,6 +49,7 @@ object AncWidgetRenderStateMapper {
                     resolvedTextColor = textColor,
                     resolvedIconColor = iconColor,
                     primaryText = context.getString(messageRes),
+                    profileId = if (hasConfiguredProfile) targetProfileId else null,
                 )
             }
 
@@ -56,6 +59,7 @@ object AncWidgetRenderStateMapper {
                 resolvedTextColor = textColor,
                 resolvedIconColor = iconColor,
                 primaryText = context.getString(R.string.anc_widget_no_anc_support_label),
+                profileId = targetProfileId,
             )
 
             !device.isAapConnected -> {
@@ -71,6 +75,7 @@ object AncWidgetRenderStateMapper {
                     resolvedIconColor = iconColor,
                     primaryText = profileLabel ?: device.getLabel(context),
                     secondaryText = context.getString(secondaryRes),
+                    profileId = targetProfileId,
                 )
             }
 
@@ -80,6 +85,7 @@ object AncWidgetRenderStateMapper {
                 resolvedTextColor = textColor,
                 resolvedIconColor = iconColor,
                 primaryText = context.getString(R.string.anc_widget_aap_connecting_label),
+                profileId = targetProfileId,
             )
 
             else -> {
@@ -89,6 +95,7 @@ object AncWidgetRenderStateMapper {
                     resolvedTextColor = textColor,
                     resolvedIconColor = iconColor,
                     primaryText = context.getString(R.string.anc_widget_aap_connecting_label),
+                    profileId = targetProfileId,
                 )
 
                 val currentMode = ancMode.current
@@ -125,6 +132,7 @@ object AncWidgetRenderStateMapper {
                     modes = modeItems,
                     deviceLabel = profileLabel ?: device.getLabel(context),
                     layout = layout,
+                    profileId = targetProfileId,
                 )
             }
         }

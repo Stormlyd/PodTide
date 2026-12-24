@@ -100,6 +100,12 @@ internal class AapSessionEngine(
     private var activeSendRaw: (suspend (AapCommand) -> Unit)? = null
     private var runtimeState = EngineRuntimeState()
 
+    /** Optional hook invoked when an ANC command times out on a completely silent channel. */
+    var onControlTimeoutChannelProbe: (() -> Unit)? = null
+
+    val sessionId: Long get() = _state.value.telemetry.sessionId
+    val inboundPacketCount: Long get() = _state.value.telemetry.inboundPacketCount
+
     /**
      * True once this session has reached [AapPodState.ConnectionState.READY] at least once.
      * Deliberately NOT cleared by [reset] — consumers read it at disconnect time to tell a
@@ -119,6 +125,33 @@ internal class AapSessionEngine(
 
     fun reset() {
         dispatch(AapEngineEvent.ResetRequested)
+    }
+
+    fun markBatteryResubscribe() {
+        val t = _state.value.telemetry
+        _state.value = _state.value.copy(telemetry = t.copy(batteryResubscribeCount = t.batteryResubscribeCount + 1))
+    }
+
+    fun markModeResubscribe() {
+        val t = _state.value.telemetry
+        _state.value = _state.value.copy(telemetry = t.copy(modeResubscribeCount = t.modeResubscribeCount + 1))
+    }
+
+    fun markModeChaseExhausted() {
+        val t = _state.value.telemetry
+        if (!t.modeChaseExhausted) {
+            _state.value = _state.value.copy(telemetry = t.copy(modeChaseExhausted = true))
+        }
+    }
+
+    fun markProbe() {
+        val t = _state.value.telemetry
+        _state.value = _state.value.copy(telemetry = t.copy(probeCount = t.probeCount + 1))
+    }
+
+    fun markSessionTaken() {
+        val t = _state.value.telemetry
+        _state.value = _state.value.copy(telemetry = t.copy(sessionTaken = true))
     }
 
     suspend fun send(command: AapCommand, sendRaw: suspend (AapCommand) -> Unit) {
@@ -154,8 +187,15 @@ internal class AapSessionEngine(
             is AapEngineEvent.SessionStarted -> {
                 scope = event.scope
                 _wasEverReady = false
-                runtimeState = runtimeState.copy(handshakeResponseReceived = false)
-                _state.value = _state.value.copy(connectionState = AapPodState.ConnectionState.CONNECTING)
+                runtimeState = EngineRuntimeState()
+                val newSessionId = NEXT_SESSION_ID.incrementAndGet()
+                _state.value = AapPodState(
+                    connectionState = AapPodState.ConnectionState.CONNECTING,
+                    telemetry = AapPodState.SessionTelemetry(
+                        sessionId = newSessionId,
+                        connectedAt = timeSource.now(),
+                    ),
+                )
             }
 
             AapEngineEvent.HandshakeSent -> {
@@ -195,17 +235,32 @@ internal class AapSessionEngine(
         }
 
         log(TAG, INFO) {
-            "ConnectResponse OK: major=${packet.major} minor=${packet.minor} " +
+            "ConnectResponse OK: session=${_state.value.telemetry.sessionId} major=${packet.major} minor=${packet.minor} " +
                     "features=0x${"%016X".format(packet.features.toLong())}"
         }
+        val now = timeSource.now()
+        val prevTelemetry = _state.value.telemetry
         _state.value = _state.value.copy(
             negotiatedFeatures = packet.features,
             connectResponseStatus = packet.status,
-            lastMessageAt = timeSource.now(),
+            lastMessageAt = now,
+            telemetry = prevTelemetry.copy(
+                handshakeResponseAt = prevTelemetry.handshakeResponseAt ?: now,
+                lastInboundPacketAt = now,
+                inboundPacketCount = prevTelemetry.inboundPacketCount + 1,
+            ),
         )
     }
 
     private fun handleMessageReceived(message: AapMessage) {
+        val now = timeSource.now()
+        val curTelemetry = _state.value.telemetry
+        _state.value = _state.value.copy(
+            telemetry = curTelemetry.copy(
+                lastInboundPacketAt = now,
+                inboundPacketCount = curTelemetry.inboundPacketCount + 1,
+            ),
+        )
         if (message.commandType != AapMessageType.BUDDY_COMMAND.value) {
             val hex = message.raw.joinToString(" ") { "%02X".format(it) }
             log(TAG, VERBOSE) {
@@ -220,8 +275,12 @@ internal class AapSessionEngine(
         ) {
             runtimeState = runtimeState.copy(handshakeResponseReceived = true)
             _wasEverReady = true
-            _state.value = _state.value.copy(connectionState = AapPodState.ConnectionState.READY)
-            log(TAG) { "Connection READY" }
+            val t = _state.value.telemetry
+            _state.value = _state.value.copy(
+                connectionState = AapPodState.ConnectionState.READY,
+                telemetry = t.copy(readyAt = t.readyAt ?: now),
+            )
+            log(TAG) { "Connection READY (session=${t.sessionId})" }
         }
 
         if (message.commandType == AapMessageType.BUDDY_COMMAND.value) {
@@ -308,9 +367,20 @@ internal class AapSessionEngine(
                 val valid = update.batteries
                     .filterValues { it.charging != AapPodState.ChargingState.DISCONNECTED }
                     .mapValues { (_, battery) -> battery.copy(reportedAt = now) }
+                val mergedBatteries = _state.value.batteries + valid
+                val hasEarbudNow = mergedBatteries[AapPodState.BatteryType.LEFT] != null ||
+                    mergedBatteries[AapPodState.BatteryType.RIGHT] != null ||
+                    mergedBatteries[AapPodState.BatteryType.SINGLE] != null
+                val prevTelemetry = _state.value.telemetry
+                val nextTelemetry = if (hasEarbudNow && prevTelemetry.firstEarbudBatteryAt == null) {
+                    prevTelemetry.copy(firstEarbudBatteryAt = now)
+                } else {
+                    prevTelemetry
+                }
                 _state.value = _state.value.copy(
-                    batteries = _state.value.batteries + valid,
+                    batteries = mergedBatteries,
                     lastMessageAt = now,
+                    telemetry = nextTelemetry,
                 )
                 log(TAG) {
                     "Battery update: ${update.batteries.entries.map { "${it.key}=${(it.value.percent * 100).toInt()}% ${it.value.charging}" }}"
@@ -355,13 +425,23 @@ internal class AapSessionEngine(
 
     private fun handleSettingUpdate(key: KClass<out AapSetting>, value: AapSetting) {
         if (value is AapSetting.AncMode) {
+            val now = timeSource.now()
+            val prevTelemetry = _state.value.telemetry
+            if (prevTelemetry.firstAncModeAt == null || prevTelemetry.modeChaseExhausted) {
+                _state.value = _state.value.copy(
+                    telemetry = prevTelemetry.copy(
+                        firstAncModeAt = prevTelemetry.firstAncModeAt ?: now,
+                        modeChaseExhausted = false,
+                    ),
+                )
+            }
             val decision = ancController.onAncSetting(
                 podState = _state.value,
                 runtimeState = runtimeState.anc,
                 key = key,
                 value = value,
                 isRecentAncSend = isRecentAncSend(),
-                now = timeSource.now(),
+                now = now,
             )
             applyAncDecision(decision)
             reconcileVerification(key)
@@ -479,6 +559,7 @@ internal class AapSessionEngine(
         if (decision.commandsToSend.isEmpty()) {
             applyTimerActions(decision.timerActions)
             handleRejectedCommand(decision.rejectedCommand)
+            if (decision.shouldProbeChannel) onControlTimeoutChannelProbe?.invoke()
             return null
         }
 
@@ -742,6 +823,7 @@ internal class AapSessionEngine(
 
     companion object {
         private val TAG = logTag("AAP", "Engine")
+        private val NEXT_SESSION_ID = java.util.concurrent.atomic.AtomicLong(0L)
 
         /**
          * Opcodes we see on-wire but don't model as a domain update. Decoded only

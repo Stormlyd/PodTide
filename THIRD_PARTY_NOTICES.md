@@ -20,3 +20,5 @@ Google Material Icons: Copyright Google LLC, licensed under the Apache License 2
 XZ Embedded (`app/src/main/cpp/xz`): Public Domain / CC0 by Lasse Collin and Igor Pavlov, used solely for read-only `.gnu_debugdata` ELF mini-debuginfo symbol resolution. Source: https://tukaani.org/xz/embedded.html
 
 libxposed (`io.github.libxposed:api` and `io.github.libxposed:service`): Licensed under the Apache License 2.0. Source: https://github.com/libxposed
+
+AndroidHiddenApiBypass (`org.lsposed.hiddenapibypass:hiddenapibypass`): Licensed under the Apache License 2.0. Source: https://github.com/LSPosed/AndroidHiddenApiBypass

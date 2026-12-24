@@ -87,10 +87,10 @@ class MainActivity : Activity2() {
 
             LaunchedEffect(Unit) {
                 // Cold-start intent (the activity's launching intent).
-                consumeUpgradeExtra(intent)
+                consumeLaunchExtras(intent)
                 // Warm-start intents delivered via onNewIntent. Consuming them here (instead of
                 // directly from onNewIntent) guarantees navCtrl.setup() has run.
-                warmIntents.collect { newIntent -> consumeUpgradeExtra(newIntent) }
+                warmIntents.collect { newIntent -> consumeLaunchExtras(newIntent) }
             }
 
             CapodTheme(state = themeState) {
@@ -155,11 +155,20 @@ class MainActivity : Activity2() {
         warmIntents.tryEmit(intent)
     }
 
-    private fun consumeUpgradeExtra(intent: Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_NAVIGATE_TO_UPGRADE, false) == true) {
+    private fun consumeLaunchExtras(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(EXTRA_NAVIGATE_TO_UPGRADE, false)) {
             intent.removeExtra(EXTRA_NAVIGATE_TO_UPGRADE)
             if (generalSettings.isOnboardingDone.valueBlocking) {
                 navCtrl.goTo(Nav.Main.Upgrade())
+            }
+            return
+        }
+        val deviceSettingsProfileId = intent.getStringExtra(EXTRA_NAVIGATE_DEVICE_SETTINGS_PROFILE_ID)
+        if (!deviceSettingsProfileId.isNullOrBlank()) {
+            intent.removeExtra(EXTRA_NAVIGATE_DEVICE_SETTINGS_PROFILE_ID)
+            if (generalSettings.isOnboardingDone.valueBlocking) {
+                navCtrl.goTo(Nav.Main.DeviceSettings(profileId = deviceSettingsProfileId))
             }
         }
     }
@@ -167,6 +176,7 @@ class MainActivity : Activity2() {
     companion object {
         const val EXTRA_NAVIGATE_TO_UPGRADE = "navigate_to_upgrade"
         const val EXTRA_UPGRADE_FOR_RESULT = "upgrade_for_result"
+        const val EXTRA_NAVIGATE_DEVICE_SETTINGS_PROFILE_ID = "navigate_device_settings_profile_id"
         private val TAG = logTag("MainActivity")
     }
 }

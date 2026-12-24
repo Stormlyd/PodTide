@@ -30,6 +30,7 @@ import eu.darken.capod.monitor.core.battery.DrainProfile
 import eu.darken.capod.monitor.core.resolvedAncCycleMask
 import eu.darken.capod.pods.core.apple.aap.AapConnectionManager
 import eu.darken.capod.pods.core.apple.aap.AapFailureReason
+import eu.darken.capod.pods.core.apple.aap.AapRenewReason
 import eu.darken.capod.pods.core.apple.aap.protocol.AapCommand
 import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
 import eu.darken.capod.profiles.core.AppleDeviceProfile
@@ -394,8 +395,15 @@ class DeviceSettingsViewModel @Inject constructor(
 
     fun retryAapConnection() = launch {
         val address = currentAddress() ?: return@launch
-        log(TAG, INFO) { "retryAapConnection($address)" }
-        aapManager.retryConnect(address)
+        val profileId = targetProfileId.value
+        val device = profileId?.let { pid ->
+            runCatching { deviceMonitor.devices.first().firstOrNull { it.profileId == pid } }.getOrNull()
+        }
+        log(TAG, INFO) { "retryAapConnection(ready=${device?.isAapReady})" }
+        if (device?.isAapReady == true && !device.hasFreshEarbudBattery) {
+            deviceMonitor.requestForegroundBatterySupplement()
+        }
+        aapManager.probeOrRefresh(address, AapRenewReason.USER)
     }
 
     fun setCustomEq(value: AapSetting.CustomEq) = send(AapCommand.SetCustomEq(value))

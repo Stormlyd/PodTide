@@ -16,6 +16,11 @@ data class AapPodState(
     val batteries: Map<BatteryType, Battery> = emptyMap(),
     val lastMessageAt: Instant? = null,
     val pendingAncMode: AapSetting.AncMode.Value? = null,
+    /** Monotonic revision of user-initiated ANC requests within this AAP session. */
+    val ancRequestRevision: Long = 0,
+    /** Outcome of the latest completed/expired ANC control request in this session. */
+    val lastAncOutcome: ControlOutcome? = null,
+    val lastAncOutcomeAt: Instant? = null,
     val pendingCustomEq: AapSetting.CustomEq? = null,
     /** Advances only when a fresh matching 0x63 report confirms a pending custom EQ write. */
     val customEqConfirmationRevision: Long = 0,
@@ -34,7 +39,39 @@ data class AapPodState(
     val caseInfo: AapCaseInfo? = null,
     /** Dynamic RTBuddy / RemoteHID 0x17 sensor discovery & packet telemetry for this session. */
     val sensorDiscovery: SensorDiscoveryState = SensorDiscoveryState(),
+    /** Per-session lifecycle milestones, resubscribe counts, and inbound packet counters. */
+    val telemetry: SessionTelemetry = SessionTelemetry(),
 ) {
+    enum class ControlOutcome {
+        CONFIRMED,
+        UNCONFIRMED,
+        REJECTED,
+        CHANNEL_UNRESPONSIVE,
+    }
+
+    data class SessionTelemetry(
+        val sessionId: Long = 0L,
+        val connectedAt: Instant? = null,
+        val handshakeResponseAt: Instant? = null,
+        val readyAt: Instant? = null,
+        val firstEarbudBatteryAt: Instant? = null,
+        val firstAncModeAt: Instant? = null,
+        val lastInboundPacketAt: Instant? = null,
+        val inboundPacketCount: Long = 0L,
+        val batteryResubscribeCount: Int = 0,
+        val modeResubscribeCount: Int = 0,
+        val probeCount: Int = 0,
+        val sessionTaken: Boolean = false,
+        val modeChaseExhausted: Boolean = false,
+    )
+
+    val hasAnyEarbudBattery: Boolean
+        get() = batteries[BatteryType.LEFT] != null ||
+            batteries[BatteryType.RIGHT] != null ||
+            batteries[BatteryType.SINGLE] != null
+
+    val hasCaseBattery: Boolean
+        get() = batteries[BatteryType.CASE] != null
     data class SensorDiscoveryState(
         val motionServiceId: Int? = null,
         val advertisedServices: Set<Int> = emptySet(),

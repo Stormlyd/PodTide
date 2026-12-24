@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,10 +71,14 @@ fun AdaptiveNoiseControl(
     modifier: Modifier = Modifier,
     showHeader: Boolean = true,
     showDescription: Boolean = true,
+    deviceKey: Any? = null,
+    darkGlass: Boolean = false,
 ) {
     val coercedLevel = level.coerceIn(0, 100)
-    var draftLevel by remember(coercedLevel) { mutableIntStateOf(coercedLevel) }
-    var isDragging by remember { mutableStateOf(false) }
+    // Keep draft state keyed ONLY to deviceKey (NOT coercedLevel) so a delayed device report
+    // arriving mid-drag never snaps the slider back under the user's finger.
+    var draftLevel by remember(deviceKey) { mutableIntStateOf(coercedLevel) }
+    var isDragging by remember(deviceKey) { mutableStateOf(false) }
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
     val hapticView = currentHapticView()
     val sliderHaptics = rememberSliderHapticTracker(
@@ -80,6 +86,20 @@ fun AdaptiveNoiseControl(
         tickStep = 2,
         anchors = setOf(0, 50, 100),
     )
+
+    LaunchedEffect(coercedLevel, isDragging, deviceKey) {
+        if (!isDragging) {
+            draftLevel = coercedLevel
+            sliderHaptics.sync(coercedLevel)
+        }
+    }
+
+    // Cancel any uncommitted drag preview cleanly when switching device or leaving Adaptive mode.
+    DisposableEffect(deviceKey) {
+        onDispose {
+            isDragging = false
+        }
+    }
 
     val density = LocalDensity.current
     val thumbRadiusPx = with(density) { 13.dp.toPx() }
@@ -101,10 +121,20 @@ fun AdaptiveNoiseControl(
         label = "adaptiveThumbScale",
     )
 
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val accent = MaterialTheme.colorScheme.primary
-    val trackColor = if (isDark) Color(0xFF38383A) else Color(0xFFE5E5EA)
-    val tickColor = if (isDark) Color(0xFF636366) else Color(0xFFC7C7CC)
+    val isDark = darkGlass || MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accent = if (darkGlass) Color(0xFF0A84FF) else MaterialTheme.colorScheme.primary
+    val primaryTextColor = if (darkGlass) Color.White else MaterialTheme.colorScheme.onSurface
+    val secondaryTextColor = if (darkGlass) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val trackColor = when {
+        darkGlass -> Color.White.copy(alpha = 0.22f)
+        isDark -> Color(0xFF38383A)
+        else -> Color(0xFFE5E5EA)
+    }
+    val tickColor = when {
+        darkGlass -> Color.White.copy(alpha = 0.45f)
+        isDark -> Color(0xFF636366)
+        else -> Color(0xFFC7C7CC)
+    }
     val thumbBorder = if (isDark) Color(0x33FFFFFF) else Color(0x1F000000)
     val thumbShadow = if (isDark) Color(0x66000000) else Color(0x24000000)
 
@@ -147,16 +177,17 @@ fun AdaptiveNoiseControl(
                     text = stringResource(R.string.adaptive_noise_strength_label),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = primaryTextColor,
                 )
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(100.dp))
                         .background(
                             if (draftLevel in 46..54) {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                if (darkGlass) Color.White.copy(alpha = 0.14f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                             } else {
-                                accent.copy(alpha = 0.14f)
+                                accent.copy(alpha = if (darkGlass) 0.28f else 0.14f)
                             }
                         )
                         .padding(horizontal = 10.dp, vertical = 3.dp),
@@ -166,7 +197,9 @@ fun AdaptiveNoiseControl(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
                         color = if (draftLevel in 46..54) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            secondaryTextColor
+                        } else if (darkGlass) {
+                            Color.White
                         } else {
                             accent
                         },
@@ -298,18 +331,24 @@ fun AdaptiveNoiseControl(
                 text = stringResource(R.string.adaptive_noise_anchor_less_noise),
                 highlighted = draftLevel >= 55,
                 enabled = enabled,
+                highlightColor = if (darkGlass) Color.White else accent,
+                idleColor = secondaryTextColor,
                 onClick = { selectPreset(100) },
             )
             AnchorLabel(
                 text = stringResource(R.string.adaptive_noise_anchor_default),
                 highlighted = draftLevel in 46..54,
                 enabled = enabled,
+                highlightColor = if (darkGlass) Color.White else accent,
+                idleColor = secondaryTextColor,
                 onClick = { selectPreset(50) },
             )
             AnchorLabel(
                 text = stringResource(R.string.adaptive_noise_anchor_more_noise),
                 highlighted = draftLevel <= 45,
                 enabled = enabled,
+                highlightColor = if (darkGlass) Color.White else accent,
+                idleColor = secondaryTextColor,
                 onClick = { selectPreset(0) },
             )
         }
@@ -319,7 +358,7 @@ fun AdaptiveNoiseControl(
             Text(
                 text = stringResource(R.string.adaptive_noise_strength_description),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = secondaryTextColor,
             )
         }
     }
@@ -330,13 +369,15 @@ private fun AnchorLabel(
     text: String,
     highlighted: Boolean,
     enabled: Boolean,
+    highlightColor: Color,
+    idleColor: Color,
     onClick: () -> Unit,
 ) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelMedium,
         fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (highlighted) highlightColor else idleColor,
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(

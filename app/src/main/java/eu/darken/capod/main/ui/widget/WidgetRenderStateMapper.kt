@@ -23,10 +23,12 @@ object WidgetRenderStateMapper {
         layout: BatteryLayout = BatteryLayout.NARROW,
         estimate: BatteryEstimate? = null,
         phoneBattery: PhoneBatteryState? = null,
+        profileId: String? = null,
     ): WidgetRenderState {
         val bgColor = resolvedBgColor(context, theme)
         val textColor = resolvedTextColor(context, theme)
         val iconColor = resolvedIconColor(context, theme)
+        val targetProfileId = profileId ?: device?.profileId
 
         return when {
             !isPro -> WidgetRenderState.Message(
@@ -61,6 +63,7 @@ object WidgetRenderStateMapper {
                 casePercent = device.batteryCase,
                 caseCharging = device.isCaseCharging == true,
                 phoneBattery = phoneBattery,
+                profileId = targetProfileId,
             )
 
             device != null && device.model != PodModel.UNKNOWN -> WidgetRenderState.SinglePod(
@@ -77,6 +80,7 @@ object WidgetRenderStateMapper {
                 worn = device.isBeingWorn == true,
                 estimate = estimate?.headset.estimateText(context, device.isHeadsetBeingCharged == true),
                 phoneBattery = phoneBattery,
+                profileId = targetProfileId,
             )
 
             device != null -> WidgetRenderState.Message(
@@ -87,6 +91,7 @@ object WidgetRenderStateMapper {
                 layout = layout,
                 primaryText = context.getString(R.string.pods_unknown_label),
                 phoneBattery = phoneBattery,
+                profileId = targetProfileId,
             )
 
             else -> {
@@ -103,6 +108,7 @@ object WidgetRenderStateMapper {
                     layout = layout,
                     primaryText = context.getString(messageRes),
                     phoneBattery = phoneBattery,
+                    profileId = if (hasConfiguredProfile) targetProfileId else null,
                 )
             }
         }

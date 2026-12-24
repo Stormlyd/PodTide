@@ -260,6 +260,10 @@ class DeviceMonitor @Inject constructor(
         val connectedAddresses: Set<BluetoothAddress>,
     )
 
+    fun requestForegroundBatterySupplement(timeoutMs: Long = BlePodMonitor.BATTERY_SUPPLEMENT_TIMEOUT_MS) {
+        blePodMonitor.requestForegroundBatterySupplement(timeoutMs)
+    }
+
     suspend fun getDeviceForProfile(profileId: String): PodDevice? {
         log(TAG) { "getDeviceForProfile(profileId=$profileId)" }
 

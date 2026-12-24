@@ -829,6 +829,56 @@ class BatteryEstimatorTest : BaseTest() {
         estimator.estimates.value.containsKey("p1") shouldBe false
     }
 
+    @Test
+    fun `cached right slot on a live left-only device is never fed into drain learning`() = runTest(UnconfinedTestDispatcher()) {
+        val cached = eu.darken.capod.monitor.core.cache.CachedDeviceState(
+            profileId = "p1",
+            model = PodModel.AIRPODS_PRO2,
+            address = "AA:BB:CC:DD:EE:FF",
+            lastSeenAt = now.minusSeconds(600),
+            right = eu.darken.capod.monitor.core.cache.CachedDeviceState.CachedBatterySlot(percent = 0.60f, updatedAt = now.minusSeconds(600)),
+        )
+        val emissions = (0 until 5).map { i ->
+            listOf(
+                PodDevice(
+                    profileId = "p1",
+                    ble = null,
+                    aap = AapPodState(
+                        batteries = mapOf(
+                            BatteryType.LEFT to Battery(BatteryType.LEFT, 0.80f - i * 0.01f, ChargingState.NOT_CHARGING),
+                        ),
+                    ),
+                    cached = cached,
+                    profileModel = PodModel.AIRPODS_PRO2,
+                )
+            )
+        }
+        val result = collectEstimate(estimator(emissions))["p1"].shouldNotBeNull()
+        result.left.shouldNotBeNull().source shouldBe BatteryEstimate.Source.LIVE
+        // Right has only historical cache (no live AAP/BLE sample) -> must not produce a bogus LIVE rate.
+        result.right shouldBe null
+    }
+
+    @Test
+    fun `source switch from BLE decile to AAP percent resets fit window without false jump`() = runTest(UnconfinedTestDispatcher()) {
+        val bleSnap = mockk<eu.darken.capod.pods.core.apple.ble.DualBlePodSnapshot>(relaxed = true) {
+            every { batteryLeftPodPercent } returns 0.80f
+            every { batteryRightPodPercent } returns 0.80f
+            every { seenLastAt } returns now
+        }
+        // Step 0-1: BLE 80%; Step 2-3: switches to AAP 73% -> 72% (7% sudden drop from decile quantization)
+        val emissions = listOf(
+            listOf(PodDevice(profileId = "p1", ble = bleSnap, aap = null, profileModel = PodModel.AIRPODS_PRO2)),
+            listOf(PodDevice(profileId = "p1", ble = bleSnap, aap = null, profileModel = PodModel.AIRPODS_PRO2)),
+            listOf(device("p1", left = 0.73f, right = 0.73f, model = PodModel.AIRPODS_PRO2)),
+            listOf(device("p1", left = 0.72f, right = 0.72f, model = PodModel.AIRPODS_PRO2)),
+        )
+        val left = collectEstimate(estimator(emissions))["p1"].shouldNotBeNull().left.shouldNotBeNull()
+        // Because BLE -> AAP resets the window, only 2 AAP samples exist (insufficient for LIVE regression),
+        // so it must NOT report a wildly inflated LIVE drain rate from the 80% -> 73% source jump!
+        left.source shouldBe BatteryEstimate.Source.SPEC
+    }
+
     private fun learned(rate: Float, updateCount: Int = 1, updatedAt: Instant = now) = DrainProfile.LearnedRate(
         fractionPerHour = rate,
         sampleCount = 5,

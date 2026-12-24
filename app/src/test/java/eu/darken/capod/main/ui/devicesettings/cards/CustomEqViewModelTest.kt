@@ -82,4 +82,34 @@ class CustomEqViewModelTest {
         model.lateReport shouldBe true
         model.awaitingReport shouldBe false
     }
+
+    @Test
+    fun `distinct 3-band apply separates draft submitted and reported and resets across reconnect session`() {
+        val initial = AapSetting.CustomEq(1, 50, 50, 50)
+        val model = CustomEqViewModel(initial)
+        model.observe(initial, confirmationRevision = 0, sessionId = 10L)
+
+        // Choose a distinct 3-band combination
+        model.selectCustom(true)
+        model.setLow(72)
+        model.setMid(35)
+        model.setHigh(84)
+        val submitted = model.markApplying(confirmationRevision = 0, sessionId = 10L)
+        submitted shouldBe AapSetting.CustomEq(2, 72, 35, 84)
+        model.submittedValue shouldBe submitted
+        model.awaitingReport shouldBe true
+
+        // Reconnect begins a new session (sessionId = 11): stale in-flight state clears cleanly
+        // so an old session's initial cache cannot masquerade as confirmation of session 10's write.
+        model.observe(initial, confirmationRevision = 1, sessionId = 11L)
+        model.submittedValue shouldBe null
+        model.awaitingReport shouldBe false
+        model.lateReport shouldBe false
+
+        // Quantized report within +-1 on new apply is distinguished from exact match.
+        val resubmitted = model.markApplying(confirmationRevision = 1, sessionId = 11L)
+        model.observe(resubmitted.copy(mid = 36), confirmationRevision = 2, sessionId = 11L)
+        model.quantizedMatch shouldBe true
+        model.edited shouldBe false
+    }
 }

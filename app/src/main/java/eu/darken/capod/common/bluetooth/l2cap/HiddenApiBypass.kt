@@ -1,24 +1,19 @@
 package eu.darken.capod.common.bluetooth.l2cap
 
+import android.os.Build
+import androidx.annotation.VisibleForTesting
 import eu.darken.capod.common.debug.logging.Logging.Priority.VERBOSE
 import eu.darken.capod.common.debug.logging.Logging.Priority.WARN
 import eu.darken.capod.common.debug.logging.log
 import eu.darken.capod.common.debug.logging.logTag
-import java.lang.invoke.MethodHandles
-import java.lang.reflect.Method
 
 /**
- * Bypasses Android's hidden API restrictions by calling [dalvik.system.VMRuntime.setHiddenApiExemptions].
+ * Exempts Android hidden APIs for non-root BR/EDR L2CAP socket creation and Bluetooth reflection
+ * via the maintained official `org.lsposed.hiddenapibypass:hiddenapibypass` library (Apache 2.0).
  *
- * Technique: Uses [sun.misc.Unsafe] to iterate ART's internal method array and swap a stub method's
- * artMethod pointer to execute hidden methods. Mirror classes in [ArtMirror] provide field offsets
- * without triggering hidden API checks.
- *
- * Based on LSPosed/AndroidHiddenApiBypass (Apache 2.0)
- * https://github.com/LSPosed/AndroidHiddenApiBypass
- *
- * Copyright 2021 LSPosed
- * Licensed under the Apache License, Version 2.0
+ * - On Android 8.0–8.1 (API 26–27), hidden API restrictions do not exist, so exemption succeeds as a no-op.
+ * - On Android 9+ (API 28+, including Android 16/17 ART), delegates to `HiddenApiBypass.addHiddenApiExemptions`.
+ * - Prefixes are cached only after an exemption call actually succeeds, avoiding cache poisoning on failure.
  */
 object HiddenApiBypass {
 
@@ -26,132 +21,59 @@ object HiddenApiBypass {
 
     private val exemptedPrefixes = mutableSetOf<String>()
 
-    @androidx.annotation.Keep
-    private object InvokeStub {
-        @JvmStatic
-        fun invoke(vararg args: Any?): Any? {
-            throw IllegalStateException("Stub — artMethod not swapped")
-        }
+    @VisibleForTesting
+    internal var sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT }
+
+    @VisibleForTesting
+    internal var addExemptionsInvoker: (Array<String>) -> Boolean = { prefixes ->
+        org.lsposed.hiddenapibypass.HiddenApiBypass.addHiddenApiExemptions(*prefixes)
     }
 
     /**
-     * Convenience entry point for Bluetooth hidden API exemptions. Never throws; returns
-     * [Result.failure] when ART reflection/Unsafe fails so callers can classify it accurately.
+     * Convenience entry point for Bluetooth & system helper hidden API exemptions. Never throws;
+     * returns [Result.failure] when ART exemption fails so callers can classify it accurately.
      */
     fun ensureBluetoothExempted(): Result<Unit> = runCatching {
-        setExemptions("Landroid/bluetooth/")
+        setExemptions("L")
     }.onFailure { e ->
         log(TAG, WARN) { "ensureBluetoothExempted() failed: ${e::class.simpleName}: ${e.message}" }
     }
 
     @Synchronized
     fun setExemptions(vararg prefixes: String) {
-        // Merge with existing prefixes (VMRuntime.setHiddenApiExemptions replaces, not merges).
-        // Do NOT mutate exemptedPrefixes until VMRuntime.setHiddenApiExemptions actually succeeds,
-        // otherwise a transient or unsupported failure permanently poisons future retries.
-        val newPrefixes = prefixes.filter { it !in exemptedPrefixes }
+        val newPrefixes = prefixes.filter { it.isNotEmpty() && it !in exemptedPrefixes }
         if (newPrefixes.isEmpty()) return
 
-        val allPrefixes = (exemptedPrefixes + newPrefixes).toTypedArray()
-
-        val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredMethod("getUnsafe").invoke(null)
-        val unsafeClass = unsafe::class.java
-        val objectFieldOffset = unsafeClass.getMethod("objectFieldOffset", java.lang.reflect.Field::class.java)
-        val getLong = unsafeClass.getMethod("getLong", Any::class.java, Long::class.javaPrimitiveType)
-        val putLong = unsafeClass.getMethod("putLong", Any::class.java, Long::class.javaPrimitiveType, Long::class.javaPrimitiveType)
-        val getInt = unsafeClass.getMethod("getInt", Long::class.javaPrimitiveType)
-
-        // --- Offset calculation from mirror classes ---
-        val artMethodOff = objectFieldOffset.invoke(unsafe,
-            ArtMirror.Executable::class.java.getDeclaredField("artMethod")) as Long
-        val artFieldOrMethodOff = objectFieldOffset.invoke(unsafe,
-            ArtMirror.MethodHandle::class.java.getDeclaredField("artFieldOrMethod")) as Long
-        val methodsOff = objectFieldOffset.invoke(unsafe,
-            ArtMirror.Class::class.java.getDeclaredField("methods")) as Long
-
-        // --- Sanity check: verify artMethod offset matches the real accessible field when available ---
-        runCatching {
-            val realField = java.lang.reflect.Executable::class.java.getDeclaredField("artMethod")
-            objectFieldOffset.invoke(unsafe, realField) as Long
-        }.onSuccess { realArtMethodOff ->
-            check(artMethodOff == realArtMethodOff) {
-                "ArtMirror.Executable.artMethod offset ($artMethodOff) != real offset ($realArtMethodOff). " +
-                        "ART field layout has changed — mirror classes need updating."
-            }
-        }.onFailure { e ->
-            log(TAG, VERBOSE) { "Executable.artMethod pre-exemption reflection blocked (${e.javaClass.simpleName}), using ArtMirror offset=$artMethodOff" }
+        val sdkInt = sdkIntProvider()
+        // Android 8.0/8.1 (API 26-27) does not enforce hidden API restrictions.
+        // Note: on desktop JVM unit tests, Build.VERSION.SDK_INT is 0, so we intentionally
+        // let sdkInt == 0 fall through to addExemptionsInvoker rather than faking success.
+        if (sdkInt in 1 until Build.VERSION_CODES.P) {
+            exemptedPrefixes.addAll(newPrefixes)
+            log(TAG, VERBOSE) { "Hidden API exemption not required on API $sdkInt" }
+            return
         }
 
-        // --- Calculate artMethodSize and bias from NeverCall ---
-        val mA = NeverCall::class.java.getDeclaredMethod("a").apply { isAccessible = true }
-        val mB = NeverCall::class.java.getDeclaredMethod("b").apply { isAccessible = true }
-        val mhA = MethodHandles.lookup().unreflect(mA)
-        val mhB = MethodHandles.lookup().unreflect(mB)
-        val aAddr = getLong.invoke(unsafe, mhA, artFieldOrMethodOff) as Long
-        val bAddr = getLong.invoke(unsafe, mhB, artFieldOrMethodOff) as Long
-        val artMethodSize = bAddr - aAddr
-
-        check(artMethodSize in 16..256) {
-            "artMethodSize=$artMethodSize is outside expected range [16, 256]. ART internals may have changed."
+        val ok = addExemptionsInvoker(newPrefixes.toTypedArray())
+        if (!ok) {
+            throw IllegalStateException(
+                "LSPosed HiddenApiBypass.addHiddenApiExemptions returned false for ${newPrefixes.joinToString()}"
+            )
         }
 
-        val ncMethods = getLong.invoke(unsafe, NeverCall::class.java, methodsOff) as Long
-        val artMethodBias = aAddr - ncMethods - artMethodSize
-
-        // --- Iterate VMRuntime methods ---
-        val vmRuntimeClass = Class.forName("dalvik.system.VMRuntime")
-        val vmMethods = getLong.invoke(unsafe, vmRuntimeClass, methodsOff) as Long
-        val numMethods = getInt.invoke(unsafe, vmMethods) as Int
-
-        check(numMethods in 1..10000) {
-            "VMRuntime numMethods=$numMethods is outside expected range. Pointer may be invalid."
-        }
-
-        val stubMethod: Method = InvokeStub::class.java.getDeclaredMethod("invoke", Array<Any?>::class.java)
-        stubMethod.isAccessible = true
-        val originalArtMethod = getLong.invoke(unsafe, stubMethod, artMethodOff) as Long
-
-        var runtime: Any? = null
-        var exemptionsSet = false
-
-        try {
-            for (i in 0 until numMethods) {
-                val methodPtr = vmMethods + i * artMethodSize + artMethodBias
-                putLong.invoke(unsafe, stubMethod, artMethodOff, methodPtr)
-
-                val name = stubMethod.name
-                val params = stubMethod.parameterTypes
-
-                if (name == "getRuntime" && params.isEmpty() && runtime == null) {
-                    runtime = stubMethod.invoke(null)
-                }
-
-                if (name == "setHiddenApiExemptions" && params.size == 1 && params[0] == Array<String>::class.java) {
-                    if (runtime == null) {
-                        throw IllegalStateException("Found setHiddenApiExemptions before getRuntime")
-                    }
-                    stubMethod.invoke(runtime, allPrefixes as Any)
-                    exemptionsSet = true
-                    log(TAG, VERBOSE) { "setHiddenApiExemptions OK: ${allPrefixes.contentToString()}" }
-                }
-
-                if (runtime != null && exemptionsSet) break
-            }
-        } finally {
-            // Always restore the stub's original artMethod pointer
-            putLong.invoke(unsafe, stubMethod, artMethodOff, originalArtMethod)
-        }
-
-        if (runtime == null) throw RuntimeException("VMRuntime.getRuntime() not found in method array")
-        if (!exemptionsSet) throw RuntimeException("VMRuntime.setHiddenApiExemptions() not found in method array")
-
-        // Record prefixes only after VMRuntime accepted them.
+        // Record prefixes only after the exemption call succeeded.
         exemptedPrefixes.addAll(newPrefixes)
+        log(TAG, VERBOSE) { "addHiddenApiExemptions OK: ${newPrefixes.joinToString()}" }
     }
 
+    @VisibleForTesting
     internal fun resetForTesting() {
         synchronized(this) {
             exemptedPrefixes.clear()
+            sdkIntProvider = { Build.VERSION.SDK_INT }
+            addExemptionsInvoker = { prefixes ->
+                org.lsposed.hiddenapibypass.HiddenApiBypass.addHiddenApiExemptions(*prefixes)
+            }
         }
     }
 }

@@ -5,9 +5,11 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import eu.darken.capod.common.TimeSource
 import eu.darken.capod.common.bluetooth.l2cap.L2capSocketFactory
+import eu.darken.capod.common.bluetooth.redactedForLogs
 import eu.darken.capod.common.debug.logging.Logging
 import eu.darken.capod.common.debug.logging.log
 import eu.darken.capod.common.debug.logging.logTag
+import eu.darken.capod.pods.core.apple.PodModel
 import eu.darken.capod.pods.core.apple.aap.AapFailureClassifier
 import eu.darken.capod.pods.core.apple.aap.AapFailureReason
 import eu.darken.capod.pods.core.apple.aap.AapPodState
@@ -17,6 +19,7 @@ import eu.darken.capod.pods.core.apple.aap.protocol.AapDeviceProfile
 import eu.darken.capod.pods.core.apple.aap.protocol.AapFrameReassembler
 import eu.darken.capod.pods.core.apple.aap.protocol.AapMessageType
 import eu.darken.capod.pods.core.apple.aap.protocol.AapPacket
+import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
 import eu.darken.capod.pods.core.apple.aap.protocol.AapSleepEvent
 import eu.darken.capod.pods.core.apple.aap.protocol.ConversationAwarenessEvent
 import eu.darken.capod.pods.core.apple.aap.protocol.KeyExchangeResult
@@ -28,8 +31,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -72,14 +77,32 @@ internal class AapConnection(
     private val handshakeStepDelayMs: Long = DEFAULT_HANDSHAKE_STEP_DELAY_MS,
     private val resubscribeDelayMs: Long = DEFAULT_RESUBSCRIBE_DELAY_MS,
     private val postReadyEqUnlockDelayMs: Long = DEFAULT_POST_READY_EQ_UNLOCK_DELAY_MS,
+    private val firstBatteryCheckMs: Long = DEFAULT_FIRST_BATTERY_CHECK_MS,
+    private val secondCheckMs: Long = DEFAULT_SECOND_CHECK_MS,
+    private val batteryChaseWaitMs: Long = DEFAULT_BATTERY_CHASE_WAIT_MS,
+    private val modeChaseDelayMs: Long = DEFAULT_MODE_CHASE_DELAY_MS,
+    private val probeWaitMs: Long = DEFAULT_PROBE_WAIT_MS,
     private val xposedBluetoothHookActive: () -> Boolean = { false },
 ) {
+
+    enum class ProbeResult {
+        ALIVE,
+        SILENT,
+        NOT_CONNECTED,
+    }
+
+    enum class SessionRenewSignal {
+        SILENT,
+        TAKEN,
+        NO_BATTERY,
+    }
 
     data class TransportDiagnostics(
         val failureReason: AapFailureReason = AapFailureReason.NONE,
         val lastRouteName: String? = null,
         val routeAttempts: List<AapRouteAttempt> = emptyList(),
         val socketConstructors: List<String> = emptyList(),
+        val sessionTaken: Boolean = false,
     )
 
     private enum class FirstReadOutcome {
@@ -89,9 +112,16 @@ internal class AapConnection(
     }
 
     private val engine = AapSessionEngine(profile, timeSource)
+    private val _renewSignals = MutableSharedFlow<SessionRenewSignal>(extraBufferCapacity = 4)
+    val renewSignals: SharedFlow<SessionRenewSignal> = _renewSignals.asSharedFlow()
 
     /** True once this connection's session reached READY at least once. Survives the engine reset. */
     val wasEverReady: Boolean get() = engine.wasEverReady
+    @Volatile
+    private var lastSessionId: Long = 0L
+    val sessionId: Long get() = engine.sessionId.takeIf { it > 0L } ?: lastSessionId
+    val inboundPacketCount: Long get() = engine.inboundPacketCount
+    val isSessionTaken: Boolean get() = sessionTaken.get()
 
     val state: StateFlow<AapPodState> get() = engine.state
     val keysReceived: SharedFlow<KeyExchangeResult> get() = engine.keysReceived
@@ -110,15 +140,26 @@ internal class AapConnection(
 
     @Volatile
     private var socket: BluetoothSocket? = null
+    @Volatile
+    private var sessionScope: CoroutineScope? = null
     private var readerJob: Job? = null
     private var handshakeJob: Job? = null
+    private var modeChaseJob: Job? = null
     private var watchdogJob: Job? = null
     private val disconnected = AtomicBoolean(false)
     private val eqUnlockSent = AtomicBoolean(false)
     private val peerRejected = AtomicBoolean(false)
+    private val sessionTaken = AtomicBoolean(false)
     private val handshakeTimedOut = AtomicBoolean(false)
     private val writeMutex = Mutex()
+    private val probeMutex = Mutex()
     private val reassembler = AapFrameReassembler()
+
+    private fun effectiveSupportsAncControl(): Boolean {
+        if (runCatching { profile.supportsAncControl }.getOrDefault(false)) return true
+        val modelNumber = state.value.deviceInfo?.modelNumber ?: return false
+        return PodModel.fromModelNumber(modelNumber)?.features?.hasAncControl == true
+    }
 
     /**
      * Opens the L2CAP socket using candidate routes, starts the read loop before sending handshake,
@@ -132,8 +173,19 @@ internal class AapConnection(
         disconnected.set(false)
         eqUnlockSent.set(false)
         peerRejected.set(false)
+        sessionTaken.set(false)
         handshakeTimedOut.set(false)
+        sessionScope = scope
+        engine.onControlTimeoutChannelProbe = {
+            sessionScope?.launch(Dispatchers.IO) {
+                val res = probeChannel()
+                if (res == ProbeResult.SILENT) {
+                    _renewSignals.tryEmit(SessionRenewSignal.SILENT)
+                }
+            }
+        }
         engine.start(scope)
+        lastSessionId = engine.sessionId
 
         val attempts = CopyOnWriteArrayList<AapRouteAttempt>()
         val factoryRoutes = runCatching { socketFactory.candidateRoutes(device, PSM) }.getOrNull().orEmpty()
@@ -237,6 +289,7 @@ internal class AapConnection(
                     attempts += AapRouteAttempt(route.name, route.secure, "handshake_write_error", e.message)
                     lastError = e
                     engine.start(scope)
+        lastSessionId = engine.sessionId
                     continue
                 }
 
@@ -254,6 +307,7 @@ internal class AapConnection(
                         attempts += AapRouteAttempt(route.name, route.secure, "eof_on_first_read")
                         lastError = IOException("Immediate EOF on route ${route.name}")
                         engine.start(scope)
+        lastSessionId = engine.sessionId
                         continue
                     }
                     if (probe == FirstReadOutcome.PEER_REJECTED) {
@@ -273,7 +327,9 @@ internal class AapConnection(
                 activeRouteName = route.name
                 connectResponseArrived = crDeferred
                 anyDataReceived = dataFlag
-                log(TAG, Logging.Priority.INFO) { "Connected to ${device.address} via route=${route.name}" }
+                log(TAG, Logging.Priority.INFO) {
+                    "Connected to ${device.address.redactedForLogs()} session=$sessionId via route=${route.name}"
+                }
                 break
             }
 
@@ -286,7 +342,7 @@ internal class AapConnection(
                     lastRouteName = attempts.lastOrNull()?.routeName,
                     socketConstructors = ctors,
                 )
-                throw (lastError ?: IOException("All L2CAP socket routes failed for ${device.address}"))
+                throw (lastError ?: IOException("All L2CAP socket routes failed for ${device.address.redactedForLogs()}"))
             }
 
             diagnostics = TransportDiagnostics(
@@ -295,15 +351,19 @@ internal class AapConnection(
                 routeAttempts = attempts.toList(),
             )
 
-            // Launch throttled post-handshake initialization + same-socket retry in scope.
+            // Launch throttled post-handshake initialization + unified battery/silent follow-up in scope.
             val crWait = connectResponseArrived!!
             val dataFlag = anyDataReceived!!
             handshakeJob = scope.launch(Dispatchers.IO) {
                 runPostHandshakeSequence(sock, crWait, dataFlag)
             }
+            modeChaseJob = scope.launch(Dispatchers.IO) {
+                runDelayedModeChase(sock)
+            }
 
             // Handshake watchdog: tear down if neither READY nor DISCONNECTED within handshakeTimeout.
-            // Once READY, memorize the winning L2CAP route for instant 1-shot reconnects.
+            // Once READY, memorize the winning L2CAP route for instant 1-shot reconnects and
+            // dispatch deferred 0x29 EQ unlock independently so battery follow-up waits never block it.
             watchdogJob = scope.launch {
                 val settled = withTimeoutOrNull(handshakeTimeout) {
                     state.first {
@@ -315,9 +375,17 @@ internal class AapConnection(
                     activeRouteName?.let { routeName ->
                         runCatching { socketFactory.rememberSuccessfulRoute(device.address, routeName) }
                     }
+                    if (profile.encodeEqUnlock() != null && !eqUnlockSent.get()) {
+                        launch(Dispatchers.IO) {
+                            if (postReadyEqUnlockDelayMs > 0L) delay(postReadyEqUnlockDelayMs)
+                            if (!disconnected.get() && socket === sock && !eqUnlockSent.get()) {
+                                ensureEqUnlockSent()
+                            }
+                        }
+                    }
                 } else if (settled == null && state.value.connectionState != AapPodState.ConnectionState.READY) {
                     log(TAG, Logging.Priority.WARN) {
-                        "Handshake timed out after $handshakeTimeout for ${device.address} — disconnecting"
+                        "Handshake timed out after $handshakeTimeout for ${device.address.redactedForLogs()} session=$sessionId — disconnecting"
                     }
                     handshakeTimedOut.set(true)
                     updateDiagnostics(
@@ -345,6 +413,8 @@ internal class AapConnection(
             readerJob = null
             handshakeJob?.cancel()
             handshakeJob = null
+            modeChaseJob?.cancel()
+            modeChaseJob = null
             watchdogJob?.cancel()
             watchdogJob = null
             engine.reset()
@@ -361,7 +431,7 @@ internal class AapConnection(
             // Wait briefly for ConnectResponse (0x0001) before sending InitExt / subscriptions.
             val status = withTimeoutOrNull(connectResponseWaitMs) { connectResponseArrived.await() }
             if (status != null && status != 0) return
-            if (disconnected.get() || peerRejected.get() || socket !== sock) return
+            if (disconnected.get() || peerRejected.get() || sessionTaken.get() || socket !== sock) return
 
             // 1. InitExt (0x4D) — H2+ models only
             profile.encodeInitExt()?.let { initExt ->
@@ -390,41 +460,63 @@ internal class AapConnection(
                 writeFrame(sock, caseReq, "CaseInfoProbe")
             }
 
-            // 4. Wait up to resubscribeDelayMs for READY; retry subscriptions once if silent.
-            val settledEarly = withTimeoutOrNull(resubscribeDelayMs) {
-                state.first {
-                    it.connectionState == AapPodState.ConnectionState.READY ||
-                        it.connectionState == AapPodState.ConnectionState.DISCONNECTED
-                }
+            // 4. Unified first battery / silent check (default 600ms, clamped to resubscribeDelayMs for tests).
+            // Merged with the legacy silent-resubscribe path so we never double-schedule retries.
+            val effectiveFirstCheckMs = minOf(firstBatteryCheckMs, resubscribeDelayMs).coerceAtLeast(10L)
+            withTimeoutOrNull(effectiveFirstCheckMs) {
+                state.first { it.hasAnyEarbudBattery || it.connectionState == AapPodState.ConnectionState.DISCONNECTED }
             }
-            if (settledEarly == null &&
-                !disconnected.get() &&
-                socket === sock &&
-                state.value.connectionState == AapPodState.ConnectionState.HANDSHAKING &&
-                !anyDataReceived.get()
-            ) {
+            if (disconnected.get() || sessionTaken.get() || socket !== sock) return
+
+            if (!state.value.hasAnyEarbudBattery) {
+                val silentBeforeRetry = !anyDataReceived.get() &&
+                    state.value.connectionState == AapPodState.ConnectionState.HANDSHAKING
                 log(TAG, Logging.Priority.INFO) {
-                    "No device data after ${resubscribeDelayMs}ms on ${device.address} — resending subscriptions on same socket"
+                    "No earbud battery after ${effectiveFirstCheckMs}ms on ${device.address.redactedForLogs()} " +
+                        "session=$sessionId (silent=$silentBeforeRetry) — resending subscriptions on same socket"
                 }
-                profile.encodeInitExt()?.let { writeFrame(sock, it, "InitExt(retry)") }
+                engine.markBatteryResubscribe()
+                if (silentBeforeRetry) {
+                    profile.encodeInitExt()?.let { writeFrame(sock, it, "InitExt(retry)") }
+                }
                 for (packet in profile.encodeNotificationEnable()) {
-                    writeFrame(sock, packet, "NotificationEnable(retry)")
+                    if (disconnected.get() || socket !== sock) return
+                    writeFrame(sock, packet, "NotificationEnable(battery-retry)")
                 }
             }
 
-            // 5. Deferred 0x29 EQ unlock strictly after READY on Dispatchers.IO so the initial
-            // handshake stays lean and never races ahead of audio/ANC negotiation.
-            val settled = settledEarly ?: state.first {
-                it.connectionState == AapPodState.ConnectionState.READY ||
-                    it.connectionState == AapPodState.ConnectionState.DISCONNECTED
-            }
-            if (settled.connectionState == AapPodState.ConnectionState.READY &&
-                profile.encodeEqUnlock() != null &&
-                !eqUnlockSent.get()
-            ) {
-                if (postReadyEqUnlockDelayMs > 0L) delay(postReadyEqUnlockDelayMs)
-                if (!disconnected.get() && socket === sock && !eqUnlockSent.get()) {
-                    ensureEqUnlockSent()
+            // 5. Second check (default 1000ms later): separate completely silent vs partial-data-without-battery.
+            if (!state.value.hasAnyEarbudBattery) {
+                val effectiveSecondCheckMs = if (resubscribeDelayMs < DEFAULT_RESUBSCRIBE_DELAY_MS) {
+                    resubscribeDelayMs.coerceAtLeast(50L)
+                } else {
+                    secondCheckMs
+                }
+                withTimeoutOrNull(effectiveSecondCheckMs) {
+                    state.first { it.hasAnyEarbudBattery || it.connectionState == AapPodState.ConnectionState.DISCONNECTED }
+                }
+                if (disconnected.get() || sessionTaken.get() || socket !== sock) return
+
+                if (!anyDataReceived.get() && state.value.connectionState != AapPodState.ConnectionState.READY) {
+                    log(TAG, Logging.Priority.WARN) {
+                        "Channel completely silent (0 data frames) on ${device.address.redactedForLogs()} session=$sessionId — signalling bounded silent rebuild"
+                    }
+                    _renewSignals.tryEmit(SessionRenewSignal.SILENT)
+                    return
+                } else if (!state.value.hasAnyEarbudBattery &&
+                    state.value.connectionState == AapPodState.ConnectionState.READY
+                ) {
+                    // Partial data arrived (e.g. EarDetection/DeviceInfo) without any earbud battery.
+                    // Wait batteryChaseWaitMs after a single gentle re-subscribe; never disconnect audio.
+                    withTimeoutOrNull(batteryChaseWaitMs) {
+                        state.first { it.hasAnyEarbudBattery || it.connectionState == AapPodState.ConnectionState.DISCONNECTED }
+                    }
+                    if (!disconnected.get() && !sessionTaken.get() && socket === sock && !state.value.hasAnyEarbudBattery) {
+                        log(TAG, Logging.Priority.WARN) {
+                            "Still missing earbud battery after chase on ${device.address.redactedForLogs()} session=$sessionId — signalling NO_BATTERY"
+                        }
+                        _renewSignals.tryEmit(SessionRenewSignal.NO_BATTERY)
+                    }
                 }
             }
         } catch (_: CancellationException) {
@@ -436,19 +528,117 @@ internal class AapConnection(
         }
     }
 
+    /**
+     * Separate delayed chase for listening mode (ANC): phone-initiated connections often deliver
+     * battery immediately while the mode report arrives 4–6 s later. Re-evaluates model capability
+     * if 0x1D DeviceInfo arrives late. Never writes a guessed mode — only resends NotificationEnable once.
+     */
+    private suspend fun runDelayedModeChase(sock: BluetoothSocket) {
+        try {
+            // Wait until session is READY and we know the device supports ANC (either initially or via late 0x1D).
+            val eligible = state.first { podState ->
+                podState.connectionState == AapPodState.ConnectionState.DISCONNECTED ||
+                    (podState.connectionState == AapPodState.ConnectionState.READY && effectiveSupportsAncControl())
+            }
+            if (eligible.connectionState != AapPodState.ConnectionState.READY) return
+            if (eligible.setting<AapSetting.AncMode>() != null) return
+            if (disconnected.get() || sessionTaken.get() || socket !== sock) return
+
+            val arrivedBeforeChase = withTimeoutOrNull(modeChaseDelayMs) {
+                state.first {
+                    it.setting<AapSetting.AncMode>() != null ||
+                        it.connectionState == AapPodState.ConnectionState.DISCONNECTED
+                }
+            }
+            if (arrivedBeforeChase != null) return
+            if (disconnected.get() || sessionTaken.get() || socket !== sock) return
+            if (!effectiveSupportsAncControl() || state.value.setting<AapSetting.AncMode>() != null) return
+
+            log(TAG, Logging.Priority.INFO) {
+                "Listening mode still missing after ${modeChaseDelayMs}ms on ${device.address.redactedForLogs()} session=$sessionId — resending notifications once"
+            }
+            engine.markModeResubscribe()
+            for (packet in profile.encodeNotificationEnable()) {
+                if (disconnected.get() || socket !== sock) return
+                writeFrame(sock, packet, "NotificationEnable(mode-chase)")
+            }
+
+            val arrivedAfterChase = withTimeoutOrNull(probeWaitMs) {
+                state.first {
+                    it.setting<AapSetting.AncMode>() != null ||
+                        it.connectionState == AapPodState.ConnectionState.DISCONNECTED
+                }
+            }
+            if (arrivedAfterChase == null &&
+                !disconnected.get() &&
+                socket === sock &&
+                state.value.setting<AapSetting.AncMode>() == null
+            ) {
+                engine.markModeChaseExhausted()
+                log(TAG, Logging.Priority.WARN) {
+                    "Listening mode chase exhausted for ${device.address.redactedForLogs()} session=$sessionId"
+                }
+            }
+        } catch (_: CancellationException) {
+            // Normal teardown
+        } catch (e: Exception) {
+            if (!disconnected.get()) {
+                log(TAG, Logging.Priority.WARN) { "Delayed mode chase failed: ${e.message}" }
+            }
+        }
+    }
+
+    /**
+     * Active health probe on an already-READY socket: sends NotificationEnable and waits up to
+     * [waitMs] for any new inbound packet. Coalesced via [probeMutex] so concurrent taps share one probe.
+     */
+    suspend fun probeChannel(waitMs: Long = probeWaitMs): ProbeResult = probeMutex.withLock {
+        val sock = socket
+        if (disconnected.get() || sock == null || state.value.connectionState != AapPodState.ConnectionState.READY) {
+            return@withLock ProbeResult.NOT_CONNECTED
+        }
+        val beforeCount = engine.inboundPacketCount
+        engine.markProbe()
+        try {
+            for (packet in profile.encodeNotificationEnable()) {
+                if (disconnected.get() || socket !== sock) return@withLock ProbeResult.NOT_CONNECTED
+                writeFrame(sock, packet, "NotificationEnable(probe)")
+            }
+        } catch (e: Exception) {
+            log(TAG, Logging.Priority.WARN) { "Probe write failed on session=$sessionId: ${e.message}" }
+            return@withLock ProbeResult.SILENT
+        }
+
+        val response = withTimeoutOrNull(waitMs) {
+            state.first {
+                it.telemetry.inboundPacketCount > beforeCount ||
+                    it.connectionState == AapPodState.ConnectionState.DISCONNECTED
+            }
+        }
+        when {
+            disconnected.get() || socket !== sock -> ProbeResult.NOT_CONNECTED
+            response != null && response.telemetry.inboundPacketCount > beforeCount -> ProbeResult.ALIVE
+            else -> ProbeResult.SILENT
+        }
+    }
+
     suspend fun disconnect() = withContext(Dispatchers.IO) {
         closeSession()
     }
 
     private fun closeSession() {
         if (!disconnected.compareAndSet(false, true)) return
-        log(TAG, Logging.Priority.INFO) { "Disconnecting" }
+        log(TAG, Logging.Priority.INFO) { "Disconnecting session=$sessionId" }
         handshakeJob?.cancel()
         handshakeJob = null
+        modeChaseJob?.cancel()
+        modeChaseJob = null
         watchdogJob?.cancel()
         watchdogJob = null
         readerJob?.cancel()
         readerJob = null
+        engine.onControlTimeoutChannelProbe = null
+        sessionScope = null
         cleanupSocket()
         reassembler.reset()
         if (state.value.connectionState != AapPodState.ConnectionState.DISCONNECTED) engine.reset()
@@ -591,9 +781,20 @@ internal class AapConnection(
 
                         is AapPacket.Disconnect -> {
                             log(TAG, Logging.Priority.INFO) {
-                                "Disconnect received: service=0x${"%04X".format(packet.service)} status=0x${"%04X".format(packet.status)}"
+                                "Disconnect / SessionTaken received on session=$sessionId: service=0x${"%04X".format(packet.service)} status=0x${"%04X".format(packet.status)}"
                             }
-                            if (packet.service == AAP_SERVICE) return@withContext
+                            if (packet.service == AAP_SERVICE) {
+                                sessionTaken.set(true)
+                                engine.markSessionTaken()
+                                updateDiagnostics(
+                                    error = null,
+                                    attempts = diagnostics.routeAttempts,
+                                    lastRouteName = diagnostics.lastRouteName,
+                                    sessionTaken = true,
+                                )
+                                _renewSignals.tryEmit(SessionRenewSignal.TAKEN)
+                                return@withContext
+                            }
                         }
 
                         is AapPacket.DisconnectResponse -> {
@@ -636,6 +837,7 @@ internal class AapConnection(
         lastRouteName: String?,
         peerRejected: Boolean = false,
         handshakeTimedOut: Boolean = false,
+        sessionTaken: Boolean = this.sessionTaken.get(),
         socketConstructors: List<String> = diagnostics.socketConstructors,
     ) {
         val reason = AapFailureClassifier.classify(
@@ -643,6 +845,7 @@ internal class AapConnection(
             attempts = attempts,
             peerRejected = peerRejected,
             handshakeTimedOut = handshakeTimedOut,
+            sessionTaken = sessionTaken,
             xposedBluetoothHookActive = xposedBluetoothHookActive(),
         )
         diagnostics = TransportDiagnostics(
@@ -650,6 +853,7 @@ internal class AapConnection(
             lastRouteName = lastRouteName,
             routeAttempts = attempts.toList(),
             socketConstructors = socketConstructors,
+            sessionTaken = sessionTaken,
         )
     }
 
@@ -703,6 +907,11 @@ internal class AapConnection(
         internal const val DEFAULT_HANDSHAKE_STEP_DELAY_MS = 80L
         internal const val DEFAULT_RESUBSCRIBE_DELAY_MS = 1_500L
         internal const val DEFAULT_POST_READY_EQ_UNLOCK_DELAY_MS = 500L
+        internal const val DEFAULT_FIRST_BATTERY_CHECK_MS = 600L
+        internal const val DEFAULT_SECOND_CHECK_MS = 1_000L
+        internal const val DEFAULT_BATTERY_CHASE_WAIT_MS = 2_000L
+        internal const val DEFAULT_MODE_CHASE_DELAY_MS = 6_000L
+        internal const val DEFAULT_PROBE_WAIT_MS = 1_500L
         private val TAG = logTag("AAP", "Connection")
     }
 }

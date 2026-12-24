@@ -622,4 +622,75 @@ class AapAutoConnectTest : BaseTest() {
             job.cancel()
         }
     }
+
+    @Nested
+    inner class BoundedRebuild {
+
+        @Test
+        fun `renew budget enforces SILENT max 2 TAKEN max 1 and USER unlimited per connection`() {
+            val budget = eu.darken.capod.pods.core.apple.aap.AapRenewBudget()
+            budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.SILENT) shouldBe true
+            budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.SILENT) shouldBe true
+            budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.SILENT) shouldBe false
+
+            budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.TAKEN) shouldBe true
+            budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.TAKEN) shouldBe false
+
+            budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.NO_BATTERY) shouldBe true
+            budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.NO_BATTERY) shouldBe false
+
+            repeat(5) {
+                budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.USER) shouldBe true
+            }
+
+            budget.reset()
+            budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.SILENT) shouldBe true
+            budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.TAKEN) shouldBe true
+        }
+
+        @Test
+        fun `serialized AAP-only rebuild disconnects and reconnects AAP without stale session hijacking`() = runTest(testDispatcher) {
+            val rebuildFlow = MutableSharedFlow<eu.darken.capod.pods.core.apple.aap.AapRebuildRequest>(extraBufferCapacity = 8)
+            every { aapManager.rebuildRequests } returns rebuildFlow
+
+            profilesFlow.value = listOf(testProfile)
+            connectedDevicesFlow.value = listOf(testBondedDevice)
+            allStatesFlow.value = mapOf(
+                testAddress to AapPodState(
+                    connectionState = AapPodState.ConnectionState.READY,
+                    telemetry = AapPodState.SessionTelemetry(sessionId = 42L),
+                ),
+            )
+
+            val job = startMonitor()
+            coVerify(exactly = 0) { aapManager.connect(any(), any(), any()) }
+
+            // Stale request referencing older session 41 must be ignored.
+            rebuildFlow.emit(
+                eu.darken.capod.pods.core.apple.aap.AapRebuildRequest(
+                    address = testAddress,
+                    reason = eu.darken.capod.pods.core.apple.aap.AapRenewReason.SILENT,
+                    sourceSessionId = 41L,
+                )
+            )
+            runCurrent()
+            coVerify(exactly = 0) { aapManager.disconnect(testAddress) }
+
+            // Matching session 42 triggers serialized AAP-only disconnect + immediate reconnect.
+            coEvery { aapManager.disconnect(testAddress) } coAnswers {
+                allStatesFlow.value = emptyMap()
+            }
+            rebuildFlow.emit(
+                eu.darken.capod.pods.core.apple.aap.AapRebuildRequest(
+                    address = testAddress,
+                    reason = eu.darken.capod.pods.core.apple.aap.AapRenewReason.SILENT,
+                    sourceSessionId = 42L,
+                )
+            )
+            runCurrent()
+            coVerify(exactly = 1) { aapManager.disconnect(testAddress) }
+            coVerify(exactly = 1) { aapManager.connect(testAddress, any(), PodModel.AIRPODS_PRO3) }
+            job.cancel()
+        }
+    }
 }

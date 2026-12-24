@@ -81,6 +81,8 @@ class GeneralSettingsViewModelTest : BaseTest() {
             every { it.showIdleMonitorNotification } returns FakeDataStoreValue(true).mock
             every { it.hideUnmatchedDevices } returns FakeDataStoreValue(false).mock
             every { it.monitoringEnabled } returns FakeDataStoreValue(true).mock
+            every { it.ancTileClickActionRaw } returns FakeDataStoreValue<String?>(null).mock
+            every { it.ancTileClickAction } returns kotlinx.coroutines.flow.flowOf(eu.darken.capod.main.core.AncTileClickAction.OPEN_PANEL)
             every { it.themeMode } returns themeMode.mock
             every { it.themeStyle } returns themeStyle.mock
             every { it.themeColor } returns themeColor.mock

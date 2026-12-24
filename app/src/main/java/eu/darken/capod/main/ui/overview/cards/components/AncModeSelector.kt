@@ -1,23 +1,30 @@
 package eu.darken.capod.main.ui.overview.cards.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,13 +55,20 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import eu.darken.capod.R
+import eu.darken.capod.common.appleui.AppleCardMetrics
 import eu.darken.capod.common.appleui.AppleTokens
+import eu.darken.capod.common.appleui.AppleTypography
 import eu.darken.capod.common.appleui.PodTideHaptics
 import eu.darken.capod.common.appleui.currentHapticView
+import eu.darken.capod.common.appleui.rememberReduceMotion
 import eu.darken.capod.common.compose.Preview2
 import eu.darken.capod.common.compose.PreviewWrapper
 import eu.darken.capod.main.ui.components.icon
@@ -63,54 +77,336 @@ import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val TrackShape = RoundedCornerShape(18.dp)
-private val ThumbShape = RoundedCornerShape(14.dp)
-private val TrackInset = 4.dp
-private val TrackHeight = 46.dp
+enum class AncSelectorStyle {
+    /** Equal-width columns with 24dp icon above always-visible 13sp label (Home & Quick Panel). */
+    EXPANDED,
+
+    /** Single-row compact segmented pill for space-constrained surfaces. */
+    COMPACT,
+}
+
+private val CompactTrackShape = RoundedCornerShape(18.dp)
+private val CompactThumbShape = RoundedCornerShape(14.dp)
+private val CompactTrackInset = 4.dp
+private val CompactTrackHeight = 46.dp
 private val CollapsedSlotWidth = 50.dp
 
+/** Apple iOS display order: Off -> Transparency -> Adaptive -> Noise Cancellation. */
+internal val AppleAncModeDisplayOrder = listOf(
+    AapSetting.AncMode.Value.OFF,
+    AapSetting.AncMode.Value.TRANSPARENCY,
+    AapSetting.AncMode.Value.ADAPTIVE,
+    AapSetting.AncMode.Value.ON,
+)
+
+internal fun orderAncModesForDisplay(
+    supportedModes: List<AapSetting.AncMode.Value>,
+): List<AapSetting.AncMode.Value> {
+    if (supportedModes.size <= 1) return supportedModes
+    val orderIndex = AppleAncModeDisplayOrder.withIndex().associate { it.value to it.index }
+    return supportedModes.distinct().sortedBy { orderIndex[it] ?: Int.MAX_VALUE }
+}
+
 /**
- * Listening-mode picker: one thumb travelling across a filled track, naming only the mode it sits
- * on. Inactive modes stay icon-sized, which keeps the active label free of the width budget and
- * therefore readable in every locale.
+ * Unified listening-mode picker supporting:
+ * - [AncSelectorStyle.EXPANDED]: equal-width vertical icon+label slots with spring sliding pill
+ *   (72dp min height, 24dp icons, always-visible 13/17sp labels, Reduce Motion support).
+ * - [AncSelectorStyle.COMPACT]: single-row pill with sliding active label.
+ *
+ * Accepts a nullable [currentMode]: when `currentMode == null` and `pendingMode == null`, zero
+ * slots are highlighted so unconfirmed state never falsely illuminates ANC.
  */
 @Composable
 fun AncModeSelector(
     modifier: Modifier = Modifier,
-    currentMode: AapSetting.AncMode.Value,
+    currentMode: AapSetting.AncMode.Value?,
     supportedModes: List<AapSetting.AncMode.Value>,
     onModeSelected: (AapSetting.AncMode.Value) -> Unit,
     pendingMode: AapSetting.AncMode.Value? = null,
     enabled: Boolean = true,
+    style: AncSelectorStyle = AncSelectorStyle.EXPANDED,
+    darkGlass: Boolean = false,
 ) {
-    if (supportedModes.isEmpty()) return
+    val orderedModes = remember(supportedModes) { orderAncModesForDisplay(supportedModes) }
+    if (orderedModes.isEmpty()) return
 
-    val currentIndex = supportedModes.indexOf(currentMode)
-    // A requested mode can be missing from the list (e.g. one filtered out of the listening-mode
-    // cycle), in which case the thumb stays on the mode the pods are actually in.
-    val requestedIndex = supportedModes.indexOf(pendingMode ?: currentMode)
+    when (style) {
+        AncSelectorStyle.EXPANDED -> ExpandedAncModeSelector(
+            modifier = modifier,
+            currentMode = currentMode,
+            orderedModes = orderedModes,
+            onModeSelected = onModeSelected,
+            pendingMode = pendingMode,
+            enabled = enabled,
+            darkGlass = darkGlass,
+        )
+
+        AncSelectorStyle.COMPACT -> CompactAncModeSelector(
+            modifier = modifier,
+            currentMode = currentMode,
+            orderedModes = orderedModes,
+            onModeSelected = onModeSelected,
+            pendingMode = pendingMode,
+            enabled = enabled,
+        )
+    }
+}
+
+@Composable
+private fun ExpandedAncModeSelector(
+    modifier: Modifier,
+    currentMode: AapSetting.AncMode.Value?,
+    orderedModes: List<AapSetting.AncMode.Value>,
+    onModeSelected: (AapSetting.AncMode.Value) -> Unit,
+    pendingMode: AapSetting.AncMode.Value?,
+    enabled: Boolean,
+    darkGlass: Boolean,
+) {
+    val palette = AppleTokens.palette
+    val hapticView = currentHapticView()
+    val reduceMotion = rememberReduceMotion()
+
+    val currentIndex = currentMode?.let { orderedModes.indexOf(it) } ?: -1
+    val requestedMode = pendingMode ?: currentMode
+    val requestedIndex = requestedMode?.let { orderedModes.indexOf(it) } ?: -1
+    val targetIndex = if (requestedIndex >= 0) requestedIndex else currentIndex
+    val isPending = pendingMode != null && pendingMode != currentMode
+    val hasHighlight = targetIndex >= 0
+
+    val lastKnownIndex = remember { mutableIntStateOf(targetIndex.coerceAtLeast(0)) }
+    val thumbIndex = if (hasHighlight) targetIndex else lastKnownIndex.intValue
+    SideEffect { if (hasHighlight) lastKnownIndex.intValue = targetIndex }
+
+    val thumbAlpha by animateFloatAsState(
+        targetValue = if (hasHighlight) 1f else 0f,
+        animationSpec = if (reduceMotion) snap() else tween(180),
+        label = "expandedAncThumbAlpha",
+    )
+
+    val pendingPulse = if (isPending && !reduceMotion) {
+        val pulse by rememberInfiniteTransition(label = "expandedAncPending").animateFloat(
+            initialValue = 0.22f,
+            targetValue = 0.42f,
+            animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+            label = "expandedAncPendingPulse",
+        )
+        pulse
+    } else if (isPending) {
+        0.30f
+    } else {
+        1f
+    }
+
+    val containerBg = when {
+        darkGlass -> Color.White.copy(alpha = 0.08f)
+        palette.isDark -> palette.recessedTrack
+        else -> palette.recessedTrack
+    }
+    val confirmedPillBg = when {
+        darkGlass -> Color.White.copy(alpha = 0.94f)
+        palette.isDark -> palette.accent
+        else -> palette.accent
+    }
+    val pendingPillBg = when {
+        darkGlass -> Color.White.copy(alpha = pendingPulse)
+        else -> palette.accent.copy(alpha = pendingPulse)
+    }
+    val pendingBorderColor = if (darkGlass) Color.White.copy(alpha = 0.85f) else palette.accent
+    val activeInk = when {
+        darkGlass && !isPending -> Color(0xFF141416)
+        darkGlass && isPending -> Color.White
+        isPending -> palette.accent
+        else -> Color.White
+    }
+    val idleInk = when {
+        darkGlass -> Color.White.copy(alpha = 0.72f)
+        else -> palette.secondaryInk
+    }
+
+    val waitingDesc = stringResource(R.string.anc_mode_waiting_confirm, "")
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (enabled) Modifier else Modifier.alpha(0.55f)),
+        shape = AppleCardMetrics.OuterShape,
+        color = containerBg,
+        tonalElevation = 0.dp,
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AppleCardMetrics.InnerPadding),
+        ) {
+            val slotCount = orderedModes.size
+            val slotWidth = maxWidth / slotCount.toFloat()
+            val targetOffset = slotWidth * thumbIndex
+            val animatedOffset by animateDpAsState(
+                targetValue = targetOffset,
+                animationSpec = if (reduceMotion) {
+                    snap()
+                } else {
+                    spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
+                },
+                label = "expandedAncThumbOffset",
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .heightIn(min = AppleCardMetrics.ExpandedModeControlMinHeight),
+            ) {
+                // Sliding active / pending pill
+                Box(
+                    modifier = Modifier
+                        .offset(x = animatedOffset)
+                        .width(slotWidth)
+                        .fillMaxHeight()
+                        .alpha(thumbAlpha)
+                        .then(
+                            if (!isPending && !darkGlass && !palette.isDark) {
+                                Modifier.shadow(
+                                    elevation = 4.dp,
+                                    shape = AppleCardMetrics.InnerShape,
+                                    ambientColor = Color(0x28000000),
+                                    spotColor = Color(0x28000000),
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clip(AppleCardMetrics.InnerShape)
+                        .background(if (isPending) pendingPillBg else confirmedPillBg)
+                        .then(
+                            if (isPending) {
+                                Modifier.border(1.5.dp, pendingBorderColor, AppleCardMetrics.InnerShape)
+                            } else {
+                                Modifier
+                            }
+                        ),
+                )
+
+                val labelFontSize = when {
+                    slotWidth < 68.dp -> 11.sp
+                    slotWidth < 78.dp -> 12.sp
+                    else -> AppleTypography.ModeLabel.fontSize
+                }
+                val labelLineHeight = when {
+                    slotWidth < 68.dp -> 15.sp
+                    slotWidth < 78.dp -> 16.sp
+                    else -> AppleTypography.ModeLabel.lineHeight
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = AppleCardMetrics.ExpandedModeControlMinHeight)
+                        .selectableGroup(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    orderedModes.forEachIndexed { index, mode ->
+                        val isSelected = hasHighlight && index == targetIndex
+                        val isPendingSlot = isPending && index == targetIndex
+                        val label = stringResource(mode.shortLabelRes())
+                        val targetTint = when {
+                            isSelected -> activeInk
+                            isPending && index == currentIndex -> if (darkGlass) Color.White else palette.accent
+                            else -> idleInk
+                        }
+                        val tint by animateColorAsState(
+                            targetValue = targetTint,
+                            animationSpec = if (reduceMotion) snap() else tween(180),
+                            label = "expandedAncTint_${mode.name}",
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .heightIn(min = AppleCardMetrics.ExpandedModeControlMinHeight)
+                                .clip(AppleCardMetrics.InnerShape)
+                                .selectable(
+                                    selected = isSelected,
+                                    enabled = enabled,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        PodTideHaptics.toggle(hapticView, true)
+                                        onModeSelected(mode)
+                                    },
+                                )
+                                .semantics {
+                                    contentDescription = label
+                                    if (isPendingSlot) {
+                                        stateDescription = waitingDesc
+                                    }
+                                }
+                                .padding(horizontal = 4.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = mode.icon(),
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(24.dp),
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = label,
+                                style = AppleTypography.ModeLabel.copy(
+                                    fontSize = labelFontSize,
+                                    lineHeight = labelLineHeight,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = tint,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.clearAndSetSemantics { },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact listening-mode picker: single-row track showing the label on the active slot only.
+ */
+@Composable
+private fun CompactAncModeSelector(
+    modifier: Modifier,
+    currentMode: AapSetting.AncMode.Value?,
+    orderedModes: List<AapSetting.AncMode.Value>,
+    onModeSelected: (AapSetting.AncMode.Value) -> Unit,
+    pendingMode: AapSetting.AncMode.Value?,
+    enabled: Boolean,
+) {
+    val reduceMotion = rememberReduceMotion()
+    val currentIndex = currentMode?.let { orderedModes.indexOf(it) } ?: -1
+    val requestedIndex = (pendingMode ?: currentMode)?.let { orderedModes.indexOf(it) } ?: -1
     val targetIndex = if (requestedIndex >= 0) requestedIndex else currentIndex
     val isPending = pendingMode != null && pendingMode != currentMode
 
-    // With neither mode on the list there is nothing to highlight: park the thumb where it was and
-    // fade it out rather than falsely marking the first slot as active.
     val lastKnownIndex = remember { mutableIntStateOf(targetIndex.coerceAtLeast(0)) }
     val thumbIndex = if (targetIndex >= 0) targetIndex else lastKnownIndex.intValue
     SideEffect { if (targetIndex >= 0) lastKnownIndex.intValue = targetIndex }
 
     val animatedIndex by animateFloatAsState(
         targetValue = thumbIndex.toFloat(),
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
         label = "ancThumbPosition",
     )
     val thumbAlpha by animateFloatAsState(
         targetValue = if (targetIndex >= 0) 1f else 0f,
-        animationSpec = tween(200),
+        animationSpec = if (reduceMotion) snap() else tween(200),
         label = "ancThumbAlpha",
     )
-    // While a mode change is in flight the thumb stays hollow and breathes; it only fills in solid
-    // once the pods confirm the new mode.
-    val pendingFill = if (isPending) {
+    val pendingFill = if (isPending && !reduceMotion) {
         val pulse by rememberInfiniteTransition(label = "ancPending").animateFloat(
             initialValue = 0.10f,
             targetValue = 0.30f,
@@ -118,6 +414,8 @@ fun AncModeSelector(
             label = "ancPendingPulse",
         )
         pulse
+    } else if (isPending) {
+        0.22f
     } else {
         0f
     }
@@ -126,30 +424,36 @@ fun AncModeSelector(
     val hapticView = currentHapticView()
     val accent = palette.accent
     val thumbBg = if (palette.isDark) Color(0xFF3A3A3D) else Color.White
-    val activeContent = if (isPending) accent else accent
+    val activeContent = accent
     val idleContent = palette.secondaryInk
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .then(if (enabled) Modifier else Modifier.alpha(0.45f)),
-        shape = TrackShape,
+        shape = CompactTrackShape,
         color = palette.recessedTrack,
         tonalElevation = 0.dp,
     ) {
         BoxWithConstraints(
             modifier = Modifier
-                .padding(TrackInset)
-                .height(TrackHeight),
+                .padding(CompactTrackInset)
+                .height(CompactTrackHeight),
         ) {
-            val slots = supportedModes.size
+            val slots = orderedModes.size
             val equalWidth = maxWidth / slots.toFloat()
             val collapsedWidth = minOf(CollapsedSlotWidth, equalWidth)
             val expandedWidth = maxWidth - collapsedWidth * (slots - 1)
 
             val position = animatedIndex.coerceIn(0f, (slots - 1).toFloat())
-            val reveals = supportedModes.indices.map { (1f - abs(it - position)).coerceIn(0f, 1f) }
-            val widths = reveals.map { collapsedWidth + (expandedWidth - collapsedWidth) * it }
+            val reveals = orderedModes.indices.map {
+                if (targetIndex < 0) 0f else (1f - abs(it - position)).coerceIn(0f, 1f)
+            }
+            val widths = if (targetIndex < 0) {
+                List(slots) { equalWidth }
+            } else {
+                reveals.map { collapsedWidth + (expandedWidth - collapsedWidth) * it }
+            }
             val thumbOffset = collapsedWidth * position
 
             Box(
@@ -162,7 +466,7 @@ fun AncModeSelector(
                         if (!isPending) {
                             Modifier.shadow(
                                 elevation = if (palette.isDark) 2.dp else 3.dp,
-                                shape = ThumbShape,
+                                shape = CompactThumbShape,
                                 ambientColor = Color(0x24000000),
                                 spotColor = Color(0x24000000),
                             )
@@ -170,9 +474,9 @@ fun AncModeSelector(
                             Modifier
                         }
                     )
-                    .clip(ThumbShape)
+                    .clip(CompactThumbShape)
                     .background(if (isPending) accent.copy(alpha = pendingFill) else thumbBg)
-                    .then(if (isPending) Modifier.border(1.5.dp, accent, ThumbShape) else Modifier),
+                    .then(if (isPending) Modifier.border(1.5.dp, accent, CompactThumbShape) else Modifier),
             )
 
             Row(
@@ -180,7 +484,7 @@ fun AncModeSelector(
                     .fillMaxSize()
                     .selectableGroup(),
             ) {
-                supportedModes.forEachIndexed { index, mode ->
+                orderedModes.forEachIndexed { index, mode ->
                     AncModeSlot(
                         mode = mode,
                         label = stringResource(mode.shortLabelRes()),
@@ -218,16 +522,13 @@ private fun AncModeSlot(
         modifier = Modifier
             .width(width)
             .fillMaxHeight()
-            .clip(ThumbShape)
+            .clip(CompactThumbShape)
             .selectable(
                 selected = selected,
                 enabled = enabled,
                 role = Role.RadioButton,
                 onClick = onClick,
             )
-            // Named on the slot itself rather than on whichever child happens to be visible: the
-            // label only exists once it has revealed, so deriving the name from the children would
-            // leave the freshly selected mode unnamed for the length of the animation.
             .semantics { contentDescription = label }
             .clipToBounds(),
         contentAlignment = Alignment.Center,
@@ -248,11 +549,6 @@ private fun AncModeSlot(
     }
 }
 
-/**
- * Label that wipes in from the left as [reveal] grows: it is measured at its natural width but
- * reports only a fraction of it, so the row around it grows continuously instead of jumping the
- * moment the text appears.
- */
 @Composable
 private fun RevealingLabel(
     text: String,
@@ -268,15 +564,12 @@ private fun RevealingLabel(
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            // The slot already carries the accessible name; the text is decoration on top of it.
             modifier = Modifier
                 .clearAndSetSemantics { }
                 .alpha(reveal)
                 .layout { measurable, constraints ->
                     val placeable = measurable.measure(constraints.copy(minWidth = 0))
                     layout((placeable.width * reveal).roundToInt(), placeable.height) {
-                        // Relative, so RTL anchors the text at its start edge and wipes in from the
-                        // right instead of exposing the tail of the word.
                         placeable.placeRelative(0, 0)
                     }
                 },
@@ -286,18 +579,19 @@ private fun RevealingLabel(
 
 private val PreviewModes = listOf(
     AapSetting.AncMode.Value.OFF,
-    AapSetting.AncMode.Value.ON,
     AapSetting.AncMode.Value.TRANSPARENCY,
     AapSetting.AncMode.Value.ADAPTIVE,
+    AapSetting.AncMode.Value.ON,
 )
 
 @Preview2
 @Composable
-private fun AncModeSelectorPreview() = PreviewWrapper {
+private fun AncModeSelectorExpandedPreview() = PreviewWrapper {
     AncModeSelector(
         currentMode = AapSetting.AncMode.Value.ON,
         supportedModes = PreviewModes,
         onModeSelected = {},
+        style = AncSelectorStyle.EXPANDED,
     )
 }
 
@@ -306,19 +600,32 @@ private fun AncModeSelectorPreview() = PreviewWrapper {
 private fun AncModeSelectorPendingPreview() = PreviewWrapper {
     AncModeSelector(
         currentMode = AapSetting.AncMode.Value.ON,
-        supportedModes = PreviewModes.dropLast(1),
+        supportedModes = PreviewModes,
         onModeSelected = {},
         pendingMode = AapSetting.AncMode.Value.TRANSPARENCY,
+        style = AncSelectorStyle.EXPANDED,
     )
 }
 
 @Preview2
 @Composable
-private fun AncModeSelectorDisabledPreview() = PreviewWrapper {
+private fun AncModeSelectorUnknownModePreview() = PreviewWrapper {
+    AncModeSelector(
+        currentMode = null,
+        supportedModes = PreviewModes,
+        onModeSelected = {},
+        enabled = false,
+        style = AncSelectorStyle.EXPANDED,
+    )
+}
+
+@Preview2
+@Composable
+private fun AncModeSelectorCompactPreview() = PreviewWrapper {
     AncModeSelector(
         currentMode = AapSetting.AncMode.Value.ADAPTIVE,
         supportedModes = PreviewModes,
         onModeSelected = {},
-        enabled = false,
+        style = AncSelectorStyle.COMPACT,
     )
 }
