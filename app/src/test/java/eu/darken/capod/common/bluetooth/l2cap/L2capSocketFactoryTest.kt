@@ -52,6 +52,22 @@ class L2capSocketFactoryTest : BaseTest() {
     }
 
     @Test
+    fun `dynamic constructor routes if present sit after createL2capSocket and before createInsecureL2capSocket`() {
+        val adapter: BluetoothAdapter = mockk(relaxed = true)
+        val manager: BluetoothManager = mockk {
+            every { this@mockk.adapter } returns adapter
+        }
+        val factory = L2capSocketFactory(manager)
+        val names = factory.candidateRoutes(device, psm = 0x1001).map { it.name }
+        val secureIdx = names.indexOf(L2capSocketFactory.ROUTE_CREATE_L2CAP_SECURE)
+        val insecureIdx = names.indexOf(L2capSocketFactory.ROUTE_CREATE_L2CAP_INSECURE)
+        (secureIdx in 0 until insecureIdx) shouldBe true
+        names.withIndex()
+            .filter { it.value.startsWith(L2capSocketFactory.ROUTE_DYNAMIC_PREFIX) }
+            .all { it.index in (secureIdx + 1) until insecureIdx } shouldBe true
+    }
+
+    @Test
     fun `candidateRoutes skips adapter-first 7-arg constructor when adapter is unavailable`() {
         val factory = L2capSocketFactory()
         val names = factory.candidateRoutes(device, psm = 0x1001)

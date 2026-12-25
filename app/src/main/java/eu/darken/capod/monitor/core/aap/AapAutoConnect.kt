@@ -90,6 +90,7 @@ class AapAutoConnect private constructor(
     private val circuitBroken = ConcurrentHashMap<String, Boolean>()
     private val manualRetryPending = ConcurrentHashMap<String, Boolean>()
     private val pendingRebuilds = ConcurrentHashMap<String, AapRebuildRequest>()
+    private val activeRebuilds = ConcurrentHashMap<String, AapRebuildRequest>()
     private val manualRetryVersion = MutableStateFlow(0L)
 
     private fun latestFailureReason(address: String): AapFailureReason =
@@ -143,6 +144,7 @@ class AapAutoConnect private constructor(
             lastFailureReasons.remove(address)
             circuitBroken.remove(address)
             pendingRebuilds.remove(address)
+            activeRebuilds.remove(address)
             manualRetryPending[address] = true
             manualRetryVersion.value += 1
         }
@@ -212,12 +214,14 @@ class AapAutoConnect private constructor(
                     lastFailureReasons.remove(address)
                     circuitBroken.remove(address)
                     pendingRebuilds.remove(address)
+                    activeRebuilds.remove(address)
                     runCatching { aapManager.resetRenewBudget(address) }
                     aapManager.clearDiagnostics(address)
                 }
                 // System disconnect cancels any stale pending rebuilds for that address.
                 (lastConnected - connected).forEach { address ->
                     pendingRebuilds.remove(address)
+                    activeRebuilds.remove(address)
                 }
                 lastConnected = connected
 
@@ -239,9 +243,13 @@ class AapAutoConnect private constructor(
                 targets.forEach { (address, profile) ->
                     val rebuildReq = pendingRebuilds.remove(address)
                     if (rebuildReq != null) {
-                        // Serialize per-device: cancel any active recovery job before executing the rebuild.
+                        // Serialize per-device: mark active BEFORE launching so penaltyTracker never races.
                         jobs.remove(address)?.cancel()
-                        val device = bonded[address] ?: return@forEach
+                        activeRebuilds[address] = rebuildReq
+                        val device = bonded[address] ?: run {
+                            activeRebuilds.remove(address, rebuildReq)
+                            return@forEach
+                        }
                         jobs[address] = launch {
                             performSerializedRebuild(address, profile, device, rebuildReq)
                         }
@@ -260,12 +268,18 @@ class AapAutoConnect private constructor(
 
     private fun penaltyTracker(): Flow<Unit> = channelFlow<Unit> {
         aapManager.disconnectEvents.collect { event ->
+            val rebuildInFlight = pendingRebuilds.containsKey(event.address) || activeRebuilds.containsKey(event.address)
+            if (rebuildInFlight) {
+                // This disconnect belongs to the retiring session of a granted serialized rebuild.
+                // Never record a failure penalty or trigger 60s contention backoff during rebuild.
+                return@collect
+            }
             val diag = aapManager.diagnostics.value[event.address]
             if (diag?.sessionTaken == true) {
                 lastFailureReasons[event.address] = AapFailureReason.CHANNEL_CONTENTION
-                // Keep TAKEN bounded: if auto-rebuild wasn't granted, trip circuit breaker cleanly.
-                val hasPending = pendingRebuilds.containsKey(event.address)
-                if (!hasPending) {
+                if (diag.circuitBroken) {
+                    circuitBroken[event.address] = true
+                } else {
                     val failures = preReadyFailures.merge(event.address, 1, Int::plus) ?: 1
                     if (failures >= MAX_CONTENTION_ROUNDS) {
                         circuitBroken[event.address] = true
@@ -292,13 +306,26 @@ class AapAutoConnect private constructor(
         bonded: BluetoothDevice2,
         request: AapRebuildRequest,
     ) {
-        if (request.reason == AapRenewReason.TAKEN) {
-            // Brief courtesy pause so an OEM service doing an initial battery read finishes without tug-of-war.
-            delay(TAKEN_REBUILD_DELAY_MS)
+        try {
+            // Clear stale failure/cooldown state for this granted rebuild so recover() never hits 60s backoff.
+            preReadyFailures.remove(address)
+            lastFailureReasons.remove(address)
+            circuitBroken.remove(address)
+            if (request.reason == AapRenewReason.TAKEN) {
+                // Fast tiered courtesy pause so an OEM popup reading initial battery finishes without tug-of-war.
+                val pauseMs = if (request.attemptNumber <= 1) {
+                    TAKEN_REBUILD_FIRST_DELAY_MS
+                } else {
+                    TAKEN_REBUILD_SECOND_DELAY_MS
+                }
+                delay(pauseMs)
+            }
+            // Only tear down the AAP L2CAP socket — NEVER disconnect Classic BT audio or change audio output.
+            runCatching { aapManager.disconnect(address) }
+            recover(address, profile, bonded, skipInitialGrace = true)
+        } finally {
+            activeRebuilds.remove(address, request)
         }
-        // Only tear down the AAP L2CAP socket — NEVER disconnect Classic BT audio or change audio output.
-        runCatching { aapManager.disconnect(address) }
-        recover(address, profile, bonded, skipInitialGrace = true)
     }
 
     private suspend fun awaitAudioSettled(address: String) {
@@ -492,8 +519,9 @@ class AapAutoConnect private constructor(
         /** Extra wait when only HFP is connected so A2DP can finish establishing first. */
         internal const val HFP_ONLY_GRACE_MS = 3_000L
 
-        /** Courtesy delay before taking back an AAP channel after a SessionTaken (0x0002) frame. */
-        internal const val TAKEN_REBUILD_DELAY_MS = 1_500L
+        /** Fast tiered courtesy delays before taking back an AAP channel after a SessionTaken (0x0002) frame. */
+        internal const val TAKEN_REBUILD_FIRST_DELAY_MS = 350L
+        internal const val TAKEN_REBUILD_SECOND_DELAY_MS = 900L
 
         /**
          * Safely invokes hidden `BluetoothDevice.isConnected()` (ACL link status).

@@ -330,6 +330,53 @@ class AapConnectionHandshakeTest : BaseTest() {
         }
     }
 
+    @Test
+    fun `multi-route connection does not wait a second connectResponseWaitMs after firstReadProbeMs`() = runBlocking {
+        val wire = FakeWire()
+        val factory = mockk<L2capSocketFactory>(relaxed = true) {
+            every { candidateRoutes(any(), any()) } returns listOf(
+                L2capSocketFactory.SocketRoute("route_primary", secure = true) { wire.socket },
+                L2capSocketFactory.SocketRoute("route_backup", secure = true) { mockk(relaxed = true) },
+            )
+        }
+        val connection = AapConnection(
+            device = device,
+            profile = AapDeviceProfile.forModel(PodModel.AIRPODS_GEN5),
+            socketFactory = factory,
+            timeSource = TestTimeSource(),
+            firstReadProbeMs = 80L,
+            connectResponseWaitMs = 5_000L, // Deliberately huge: must NOT be waited a second time!
+            handshakeStepDelayMs = 10L,
+            firstBatteryCheckMs = 80L,
+            secondCheckMs = 80L,
+            resubscribeDelayMs = 80L,
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val renewSignals = CopyOnWriteArrayList<AapConnection.SessionRenewSignal>()
+        scope.launch { connection.renewSignals.collect { renewSignals += it } }
+        try {
+            val startMs = System.currentTimeMillis()
+            connection.connect(scope)
+
+            // 0x4D InitExt and 0x0F NotificationEnable must arrive well before connectResponseWaitMs (5s).
+            withTimeoutOrNull(1_000L) {
+                while (wire.writes.none { it.size >= 5 && it[4] == 0x0F.toByte() }) delay(10L)
+            }
+            val elapsedToNotifyMs = System.currentTimeMillis() - startMs
+            wire.writes.any { it.size >= 5 && it[4] == 0x4D.toByte() } shouldBe true
+            wire.writes.any { it.size >= 5 && it[4] == 0x0F.toByte() } shouldBe true
+            (elapsedToNotifyMs < 1_000L) shouldBe true
+
+            // Staged SILENT renew signal still fires normally.
+            awaitUntil { renewSignals.contains(AapConnection.SessionRenewSignal.SILENT) }
+            renewSignals shouldContain AapConnection.SessionRenewSignal.SILENT
+        } finally {
+            connection.disconnect()
+            wire.end()
+            scope.cancel()
+        }
+    }
+
     private suspend fun awaitUntil(predicate: () -> Boolean) {
         withTimeoutOrNull(2500L) {
             while (!predicate()) delay(10L)

@@ -32,9 +32,9 @@ import javax.inject.Singleton
  *    `(TYPE_L2CAP, fd=-1, auth=true, encrypt=true, BluetoothDevice, psm, uuid)`
  * 5. 7-arg device-first hidden BluetoothSocket ctor (fd = -1):
  *    `(BluetoothDevice, TYPE_L2CAP, fd=-1, auth=true, encrypt=true, psm, uuid)`
- * 5b. Dynamic hidden BluetoothSocket constructor discovery (for Android 17+ / custom OEM ROMs
- *    that add extra trailing parameters such as dataPath / maxPacketSize / flags)
  * 6. Hidden `BluetoothDevice.createL2capSocket(psm)` (secure)
+ * 6b. Dynamic hidden BluetoothSocket constructor discovery (for Android 17+ / custom OEM ROMs
+ *    that add extra trailing parameters such as dataPath / maxPacketSize / flags)
  * 7. Hidden `BluetoothDevice.createInsecureL2capSocket(psm)` (insecure fallback)
  * 8. Public `BluetoothSocketSettings` API (only when PSM <= 255 or class is available)
  */
@@ -174,7 +174,16 @@ open class L2capSocketFactory private constructor(
                 }
             )
 
-            // 5b. Dynamic hidden BluetoothSocket constructor fallback for new Android 17+ / OEM signatures.
+            // 6. Hidden BluetoothDevice.createL2capSocket(psm) — secure BR/EDR L2CAP
+            add(
+                SocketRoute(ROUTE_CREATE_L2CAP_SECURE, secure = true) {
+                    createViaHiddenMethod(device, psm, secure = true)
+                }
+            )
+
+            // 6b. Dynamic hidden BluetoothSocket constructor fallback for new Android 17+ / OEM signatures.
+            // Placed after createL2capSocket (matching AirPords) so unknown ROM constructors never stall
+            // known-good devices, while still preceding insecure fallback and memorizing winning routes.
             addAll(
                 discoverDynamicBluetoothSocketRoutes(
                     adapter = adapter,
@@ -183,13 +192,6 @@ open class L2capSocketFactory private constructor(
                     parcelUuid = parcelUuid,
                     skipSignatures = knownSignatures,
                 )
-            )
-
-            // 6. Hidden BluetoothDevice.createL2capSocket(psm) — secure BR/EDR L2CAP
-            add(
-                SocketRoute(ROUTE_CREATE_L2CAP_SECURE, secure = true) {
-                    createViaHiddenMethod(device, psm, secure = true)
-                }
             )
 
             // 7. Hidden BluetoothDevice.createInsecureL2capSocket(psm) — insecure fallback

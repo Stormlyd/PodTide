@@ -38,10 +38,15 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -277,6 +282,99 @@ class AapConnectionManagerTest : BaseTest() {
             // Stale entry should be cleaned up — second connect should not throw "Already connected"
             manager.connect(testAddress, testDevice, PodModel.AIRPODS_PRO3)
             advanceUntilIdle()
+        }
+
+        @Test
+        fun `SessionTaken suppresses contention banner during first two rebuilds and trips circuit breaker on third`() = runBlocking {
+            val wires = listOf(FakeWire(), FakeWire(), FakeWire())
+            every { socketFactory.createSocket(any(), any()) } returnsMany wires.map { it.socket }
+            val realScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val realManager = AapConnectionManager(
+                socketFactory = socketFactory,
+                scope = realScope,
+                timeSource = timeSource,
+            )
+            val rebuilds = CopyOnWriteArrayList<AapRebuildRequest>()
+            realScope.launch { realManager.rebuildRequests.collect { rebuilds += it } }
+            try {
+                // 1st SessionTaken -> rebuild #1 granted, NO contention banner or circuit breaker
+                realManager.connect(testAddress, testDevice, PodModel.AIRPODS_PRO3)
+                wires[0].ready()
+                withTimeoutOrNull(2_000L) {
+                    while (realManager.allStates.value[testAddress]?.connectionState != AapPodState.ConnectionState.READY) delay(10L)
+                }
+                wires[0].receive(byteArrayOf(2, 0, 4, 0, 0, 0))
+                withTimeoutOrNull(2_000L) {
+                    while (rebuilds.size < 1 || realManager.allStates.value.containsKey(testAddress)) delay(10L)
+                }
+                rebuilds.size shouldBe 1
+                rebuilds[0].reason shouldBe AapRenewReason.TAKEN
+                rebuilds[0].attemptNumber shouldBe 1
+                (realManager.diagnostics.value[testAddress]?.failureReason == AapFailureReason.CHANNEL_CONTENTION) shouldBe false
+                (realManager.diagnostics.value[testAddress]?.circuitBroken == true) shouldBe false
+
+                // 2nd SessionTaken -> rebuild #2 granted, still NO contention banner or circuit breaker
+                realManager.connect(testAddress, testDevice, PodModel.AIRPODS_PRO3)
+                wires[1].ready()
+                withTimeoutOrNull(2_000L) {
+                    while (realManager.allStates.value[testAddress]?.connectionState != AapPodState.ConnectionState.READY) delay(10L)
+                }
+                wires[1].receive(byteArrayOf(2, 0, 4, 0, 0, 0))
+                withTimeoutOrNull(2_000L) {
+                    while (rebuilds.size < 2 || realManager.allStates.value.containsKey(testAddress)) delay(10L)
+                }
+                rebuilds.size shouldBe 2
+                rebuilds[1].reason shouldBe AapRenewReason.TAKEN
+                rebuilds[1].attemptNumber shouldBe 2
+                (realManager.diagnostics.value[testAddress]?.failureReason == AapFailureReason.CHANNEL_CONTENTION) shouldBe false
+                (realManager.diagnostics.value[testAddress]?.circuitBroken == true) shouldBe false
+
+                // 3rd SessionTaken -> budget exhausted, NOW surfaces CHANNEL_CONTENTION + circuitBroken
+                realManager.connect(testAddress, testDevice, PodModel.AIRPODS_PRO3)
+                wires[2].ready()
+                withTimeoutOrNull(2_000L) {
+                    while (realManager.allStates.value[testAddress]?.connectionState != AapPodState.ConnectionState.READY) delay(10L)
+                }
+                wires[2].receive(byteArrayOf(2, 0, 4, 0, 0, 0))
+                withTimeoutOrNull(2_000L) {
+                    while (realManager.diagnostics.value[testAddress]?.circuitBroken != true) delay(10L)
+                }
+                rebuilds.size shouldBe 2
+                realManager.diagnostics.value[testAddress]?.failureReason shouldBe AapFailureReason.CHANNEL_CONTENTION
+                realManager.diagnostics.value[testAddress]?.circuitBroken shouldBe true
+            } finally {
+                realManager.disconnect(testAddress)
+                wires.forEach { it.end() }
+                realScope.cancel()
+            }
+        }
+    }
+
+    private class FakeWire {
+        private val frames = LinkedBlockingQueue<ByteArray>()
+        private val input = object : InputStream() {
+            override fun read(): Int = error("frame reads only")
+            override fun read(b: ByteArray): Int {
+                val frame = frames.take()
+                if (frame.isEmpty()) return -1
+                frame.copyInto(b)
+                return frame.size
+            }
+        }
+        private val output = object : OutputStream() {
+            override fun write(b: Int) = error("frame writes only")
+            override fun write(b: ByteArray) {}
+        }
+        val socket = mockk<BluetoothSocket>(relaxed = true) {
+            every { inputStream } returns input
+            every { outputStream } returns output
+            every { close() } answers { end() }
+        }
+        fun receive(frame: ByteArray) { frames.put(frame) }
+        fun end() { frames.put(byteArrayOf()) }
+        fun ready() {
+            receive(byteArrayOf(1, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+            receive(byteArrayOf(4, 0, 4, 0, 6, 0, 0, 0))
         }
     }
 }

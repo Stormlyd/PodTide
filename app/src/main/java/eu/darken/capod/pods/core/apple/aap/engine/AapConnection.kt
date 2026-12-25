@@ -202,6 +202,7 @@ internal class AapConnection(
         var lastError: Throwable? = null
         var activeSock: BluetoothSocket? = null
         var activeRouteName: String? = null
+        var activeAlreadyProbedFirstRead = false
         var connectResponseArrived: CompletableDeferred<Int>? = null
         var anyDataReceived: AtomicBoolean? = null
 
@@ -325,6 +326,7 @@ internal class AapConnection(
                 attempts += AapRouteAttempt(route.name, route.secure, "connected")
                 activeSock = sock
                 activeRouteName = route.name
+                activeAlreadyProbedFirstRead = hasMoreRoutes
                 connectResponseArrived = crDeferred
                 anyDataReceived = dataFlag
                 log(TAG, Logging.Priority.INFO) {
@@ -355,7 +357,12 @@ internal class AapConnection(
             val crWait = connectResponseArrived!!
             val dataFlag = anyDataReceived!!
             handshakeJob = scope.launch(Dispatchers.IO) {
-                runPostHandshakeSequence(sock, crWait, dataFlag)
+                runPostHandshakeSequence(
+                    sock = sock,
+                    connectResponseArrived = crWait,
+                    anyDataReceived = dataFlag,
+                    alreadyProbedFirstRead = activeAlreadyProbedFirstRead,
+                )
             }
             modeChaseJob = scope.launch(Dispatchers.IO) {
                 runDelayedModeChase(sock)
@@ -426,10 +433,16 @@ internal class AapConnection(
         sock: BluetoothSocket,
         connectResponseArrived: CompletableDeferred<Int>,
         anyDataReceived: AtomicBoolean,
+        alreadyProbedFirstRead: Boolean = false,
     ) {
         try {
             // Wait briefly for ConnectResponse (0x0001) before sending InitExt / subscriptions.
-            val status = withTimeoutOrNull(connectResponseWaitMs) { connectResponseArrived.await() }
+            // Skip waiting a second time when the multi-route first-read probe already elapsed.
+            val status = when {
+                connectResponseArrived.isCompleted -> connectResponseArrived.getCompleted()
+                !alreadyProbedFirstRead -> withTimeoutOrNull(connectResponseWaitMs) { connectResponseArrived.await() }
+                else -> null
+            }
             if (status != null && status != 0) return
             if (disconnected.get() || peerRejected.get() || sessionTaken.get() || socket !== sock) return
 
@@ -902,9 +915,9 @@ internal class AapConnection(
         private const val READ_BUFFER_SIZE = 8192
         internal val DEFAULT_CONNECT_TIMEOUT = 5.seconds
         internal val DEFAULT_HANDSHAKE_TIMEOUT = 10.seconds
-        internal const val DEFAULT_FIRST_READ_PROBE_MS = 600L
-        internal const val DEFAULT_CONNECT_RESPONSE_WAIT_MS = 600L
-        internal const val DEFAULT_HANDSHAKE_STEP_DELAY_MS = 80L
+        internal const val DEFAULT_FIRST_READ_PROBE_MS = 350L
+        internal const val DEFAULT_CONNECT_RESPONSE_WAIT_MS = 250L
+        internal const val DEFAULT_HANDSHAKE_STEP_DELAY_MS = 50L
         internal const val DEFAULT_RESUBSCRIBE_DELAY_MS = 1_500L
         internal const val DEFAULT_POST_READY_EQ_UNLOCK_DELAY_MS = 500L
         internal const val DEFAULT_FIRST_BATTERY_CHECK_MS = 600L

@@ -627,12 +627,13 @@ class AapAutoConnectTest : BaseTest() {
     inner class BoundedRebuild {
 
         @Test
-        fun `renew budget enforces SILENT max 2 TAKEN max 1 and USER unlimited per connection`() {
+        fun `renew budget enforces SILENT max 2 TAKEN max 2 NO_BATTERY max 1 and USER unlimited per connection`() {
             val budget = eu.darken.capod.pods.core.apple.aap.AapRenewBudget()
             budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.SILENT) shouldBe true
             budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.SILENT) shouldBe true
             budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.SILENT) shouldBe false
 
+            budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.TAKEN) shouldBe true
             budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.TAKEN) shouldBe true
             budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.TAKEN) shouldBe false
 
@@ -646,6 +647,87 @@ class AapAutoConnectTest : BaseTest() {
             budget.reset()
             budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.SILENT) shouldBe true
             budget.take(eu.darken.capod.pods.core.apple.aap.AapRenewReason.TAKEN) shouldBe true
+        }
+
+        @Test
+        fun `TAKEN rebuild uses fast tiered delays and does not hit 60s contention backoff when old session disconnects`() = runTest(testDispatcher) {
+            val rebuildFlow = MutableSharedFlow<eu.darken.capod.pods.core.apple.aap.AapRebuildRequest>(extraBufferCapacity = 8)
+            every { aapManager.rebuildRequests } returns rebuildFlow
+
+            profilesFlow.value = listOf(testProfile)
+            connectedDevicesFlow.value = listOf(testBondedDevice)
+            allStatesFlow.value = mapOf(
+                testAddress to AapPodState(
+                    connectionState = AapPodState.ConnectionState.READY,
+                    telemetry = AapPodState.SessionTelemetry(sessionId = 42L),
+                ),
+            )
+            coEvery { aapManager.disconnect(testAddress) } coAnswers {
+                allStatesFlow.value = emptyMap()
+            }
+            coEvery { aapManager.connect(testAddress, any(), PodModel.AIRPODS_PRO3) } coAnswers {
+                allStatesFlow.value = mapOf(
+                    testAddress to AapPodState(
+                        connectionState = AapPodState.ConnectionState.READY,
+                        telemetry = AapPodState.SessionTelemetry(sessionId = 43L),
+                    ),
+                )
+            }
+
+            val job = startMonitor()
+            coVerify(exactly = 0) { aapManager.connect(any(), any(), any()) }
+
+            // 1st TAKEN rebuild -> reproduces the v0.5.2 race where DISCONNECTED arrives during the courtesy delay.
+            rebuildFlow.emit(
+                eu.darken.capod.pods.core.apple.aap.AapRebuildRequest(
+                    address = testAddress,
+                    reason = eu.darken.capod.pods.core.apple.aap.AapRenewReason.TAKEN,
+                    sourceSessionId = 42L,
+                    attemptNumber = 1,
+                )
+            )
+            runCurrent()
+            diagnosticsFlow.value = mapOf(
+                testAddress to AapDiagnosticSnapshot(
+                    address = testAddress,
+                    failureReason = AapFailureReason.CHANNEL_CONTENTION,
+                    sessionTaken = true,
+                )
+            )
+            disconnectEventsFlow.emit(AapDisconnectEvent(testAddress, wasEverReady = true))
+            runCurrent()
+
+            // Must still wait the 350ms courtesy pause...
+            advanceTimeBy(AapAutoConnect.TAKEN_REBUILD_FIRST_DELAY_MS - 1)
+            runCurrent()
+            coVerify(exactly = 0) { aapManager.connect(testAddress, any(), PodModel.AIRPODS_PRO3) }
+
+            // ...and reconnect immediately at 350ms (never delayed by 60,000ms contention backoff!).
+            advanceTimeBy(1)
+            runCurrent()
+            coVerify(exactly = 1) { aapManager.connect(testAddress, any(), PodModel.AIRPODS_PRO3) }
+
+            // 2nd TAKEN rebuild -> waits 900ms tiered delay and reconnects cleanly.
+            rebuildFlow.emit(
+                eu.darken.capod.pods.core.apple.aap.AapRebuildRequest(
+                    address = testAddress,
+                    reason = eu.darken.capod.pods.core.apple.aap.AapRenewReason.TAKEN,
+                    sourceSessionId = 43L,
+                    attemptNumber = 2,
+                )
+            )
+            runCurrent()
+            disconnectEventsFlow.emit(AapDisconnectEvent(testAddress, wasEverReady = true))
+            runCurrent()
+
+            advanceTimeBy(AapAutoConnect.TAKEN_REBUILD_SECOND_DELAY_MS - 1)
+            runCurrent()
+            coVerify(exactly = 1) { aapManager.connect(testAddress, any(), PodModel.AIRPODS_PRO3) }
+
+            advanceTimeBy(1)
+            runCurrent()
+            coVerify(exactly = 2) { aapManager.connect(testAddress, any(), PodModel.AIRPODS_PRO3) }
+            job.cancel()
         }
 
         @Test
