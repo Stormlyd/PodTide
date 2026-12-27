@@ -4,7 +4,7 @@
 
 # PodTide
 
-PodTide 是一款面向 Android 的开源 AirPods 伴侣应用，采用全新 Apple 风格界面与深海青澜视觉语言，提供实时电量显示、高稳定开盖自动连接、桌面交互小组件与耳机高级控制。应用基于 [CAPod](https://github.com/d4rken-org/capod)，并参考 [LibrePods](https://github.com/librepods-org/librepods) 的协议与功能实现。
+PodTide 是一款面向 Android 的开源 AirPods 伴侣应用，采用全新 Apple 风格界面与深海雾蓝（Ocean Slate）视觉语言，提供实时电量显示、高稳定开盖自动连接、双样式开盖弹窗、桌面交互小组件与耳机高级控制。应用基于 [CAPod](https://github.com/d4rken-org/capod)，并参考 [LibrePods](https://github.com/librepods-org/librepods) 的协议与功能实现。
 
 <br>
 
@@ -19,6 +19,46 @@ PodTide 是一款面向 Android 的开源 AirPods 伴侣应用，采用全新 Ap
 <br><br>
 
 > 💡 **下载通道说明**：开源维护不易，安装包现已启用 **Star 解锁机制**。在主页右上角点亮 Star，再点击上方按钮进入下载页面即可立即自动下载最新版本 APK！如果觉得项目好用，也欢迎点击 [❤️ 赞助支持](SPONSOR.md) 请开发者喝杯咖啡。
+
+</div>
+
+<br>
+
+## 界面预览与新版亮点（v0.6.0 深海雾蓝）
+
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <a href="docs/assets/preview-01-cover.jpg"><img src="docs/assets/preview-01-cover.jpg" alt="PodTide v0.6.0 深海雾蓝浅暗色主页与操控预览" width="260"></a><br>
+      <sub><b>深海雾蓝浅暗色界面</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="docs/assets/preview-02-popup.jpg"><img src="docs/assets/preview-02-popup.jpg" alt="PodTide 顶部轻量弹窗与底部图形弹窗预览" width="260"></a><br>
+      <sub><b>顶部 / 底部双样式开盖弹窗</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="docs/assets/preview-03-battery.jpg"><img src="docs/assets/preview-03-battery.jpg" alt="PodTide 电量续航与多机型适配预览" width="260"></a><br>
+      <sub><b>电量、续航估算与多机型适配</b></sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/assets/preview-04-controls.jpg"><img src="docs/assets/preview-04-controls.jpg" alt="PodTide 系统快捷控制面板与快捷控制列表预览" width="260"></a><br>
+      <sub><b>快捷控制面板与声音微调</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/assets/preview-05-smart.jpg"><img src="docs/assets/preview-05-smart.jpg" alt="PodTide Pro 3 心率监测与头部手势预览" width="260"></a><br>
+      <sub><b>Pro 3 心率监测与头部手势</b></sub>
+    </td>
+  </tr>
+</table>
+
+<sub>以上为基于真实 Compose 界面渲染的 v0.6.0 预览图（点击可查看大图）；心率与头部姿态为示例数据，实际可用功能因耳机型号、固件与手机系统而异。</sub>
 
 </div>
 
@@ -98,7 +138,7 @@ AirPods 的功能在 Android 上分为两层：**① 基础伴侣功能**（开�
 3. **什么情况下需要 Root？如何启用内置 LSPosed 模块？**
    - **适用条件**：手机为 **高通骁龙（`libbluetooth_qti.so`）或原生 AOSP（`libbluetooth_jni.so`）64 位 Android 13–16 系统**，尚未升级到 Android 17 / ColorOS 16，且希望解锁 **AirPods 5 / AirPods 4 / AirPods Pro 全系**的降噪、自定义 EQ、头部动作等完整高级控制。
    - **单包一体化启用步骤**（未 Root 手机安装同一个 APK 零感知、不触发任何 Root 请求）：
-     1. 安装 `PodTide-0.5.2.apk`；
+     1. 安装 `PodTide-0.6.0.apk`；
      2. 打开 **LSPosed 管理器**（需支持 `libxposed API 101`，推荐 JingMatrix LSPosed `v1.10.2+` 或 Vector）→ 启用 **PodTide** 模块 → 作用域勾选 **系统蓝牙**（`com.android.bluetooth` / `com.google.android.bluetooth`）；
      3. **关闭再重新打开一次手机蓝牙**（或重启手机），进入 PodTide `设置 → 故障排查 → AAP 控制通道诊断`，确认显示 **“蓝牙栈扩展模块：已生效 · 系统蓝牙作用域已就绪”** 即可（小米 HyperOS 若遇系统抢占，请同步关闭 `com.xiaomi.bluetooth` 的原生耳机接管）。
 
@@ -142,7 +182,25 @@ AirPods 的功能在 Android 上分为两层：**① 基础伴侣功能**（开�
 - **常驻通知与后台监测开关**：若不想在状态栏看到后台监测图标，可在 `设置 → 常规` 中关闭「显示后台常驻通知」（后台监测仍正常工作）；若需彻底停止后台扫描与服务，关闭「后台监测」总开关即可，关闭后不会在开机或蓝牙开关时自行恢复。
 - **搜不到耳机或收不到数据排查**：请优先检查手机下拉栏“位置信息（GPS）”是否开启、位置权限是否设为“始终允许 + 精确位置”；若个别机型蓝牙芯片或系统控制通道存在兼容差异，可前往「故障排查」自动探测 BLE 兼容参数并查看 AAP 控制通道诊断状态。
 
-## 0.5.2 版本更新说明
+## 0.6.0 版本更新说明
+
+- **全新「深海雾蓝 / Ocean Slate」视觉与层级体系**：
+  - 浅色模式采用低饱和雾蓝渐变底与冷白陶瓷卡片，配合顶部微高光描边、柔和环境阴影与深海蓝实底选中块，拉开主卡、噪声控制与悬浮导航栏的空间纵深；深色模式使用深海墨蓝背景与分层深蓝表面，非默认用户主题与语义状态色均完整保留。
+- **主页顶栏去重、电量与缓存状态清晰区分**：
+  - 当默认设备名与型号相同时，顶栏自动显示本地化「我的耳机」，型号仅在电量主卡内单行呈现（自定义别名与多设备切换保持不变），避免窄屏型号折行与空间浪费；
+  - 保留左/右耳与充电盒简洁黑色剪影图标、三环电量、精简续航（如 `7小时44分`）、紧凑佩戴/麦克风徽章与「充电盒约可充满 N 次」；左右耳为实时电量而充电盒为缓存时，明确区分灰环与「充电盒缓存 · 3分钟前」标识，绝不与实时耳电混淆；
+  - 优化纵向间距而不缩小字号，常规 `360dp / 393dp` 屏幕降噪模式下，首屏即可完整显示全部四行快捷控制（对话感知、三段 EQ、环境声级、心率/头部姿态/查找）且底栏留有充足滚动余量；自适应滑块移除底部冗长说明。
+- **操控页与设置页视觉重构**：
+  - 操控页按「连接与弹窗 / 佩戴与播放 / 声音与音频 / 按键与头部手势 / 电量与健康」重新分组，升级为 `34dp` 低饱和色块与统一线宽图标；
+  - 清理重复的冗长副标题，保留有实质差异的简明一行提示与独立「实验」原子徽章，全部权限、兼容性、安全与实验性完整说明统一收敛至右侧齐整的 `ⓘ` 详情弹窗；适配 320–430dp 宽度、中英文及系统放大字号安全换行。
+- **兼容性与升级说明**：
+  - 本版本聚焦界面视觉、信息层级与多尺寸排版升级，未改动底层蓝牙扫描、AAP 协议、自动连接、AirPods 5 专项适配与弹窗/通知逻辑，各系统免 Root / Root 兼容范围与上方兼容表一致；
+  - 保持同一签名证书与包名（`io.github.podbridge.companion`，`versionCode = 600000`），可直接覆盖 `0.5.2`（`502010`）及更早版本安装升级，保留全部配置与历史数据。
+
+<details>
+<summary>查看历史版本更新说明（v0.5.2）</summary>
+
+### 0.5.2 版本更新说明
 
 - **连接状态与控制通道恢复升级（修复音乐正常播放、应用却显示失联或假死）**：
   - **音频、BLE 广播与 AAP 控制分路展示**：系统音频在线时不再因 BLE 广播消失把整副耳机判定为断开，可明确区分并展示「音频已连接 · 正在读取控制状态」与可折叠字段时效详情；前台短时 BLE 电量补扫按拿到读数或超时自动退出；
@@ -156,6 +214,8 @@ AirPods 的功能在 Android 上分为两层：**① 基础伴侣功能**（开�
   - **新增 LibrePods 风格系统快捷控制面板**：居中深灰半透明圆角悬浮面板（Android 12+ 支持背景模糊，不支持时保持高对比暗底，无需额外常驻悬浮窗权限），支持顶部电量与状态刷新、展开降噪模式控制、自适应强度滑块、带媒体输出路由防误调校验的横向音量条（耳机断开或切回外放立即停写）及「更多设置」直达；
   - **三大系统入口无缝直达**：快捷设置磁贴新增「循环切换模式 / 打开控制面板」偏好（升级老用户默认保留循环切换，新装用户默认打开控制面板）；已连接通知新增「控制」快捷按钮；桌面电量与降噪小组件点击设备名称/图标直达对应耳机快捷面板（保留原有快捷切模式按钮）。
 - **升级说明**：保持同一签名证书（`versionCode = 502010`），可直接覆盖早期 `0.5.2`（`502000`）、`0.5.1`、`0.5.0` 及更早版本安装升级，保留全部配置与历史数据。
+
+</details>
 
 ## 后续计划
 

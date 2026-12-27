@@ -4,14 +4,23 @@ import android.content.Context
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import eu.darken.capod.R
 import eu.darken.capod.common.compose.PreviewWrapper
 import eu.darken.capod.common.compose.preview.MOCK_NOW
 import eu.darken.capod.common.compose.preview.MockPodDataProvider
 import eu.darken.capod.monitor.core.PodDevice
+import eu.darken.capod.pods.core.apple.aap.AapPodState
+import eu.darken.capod.pods.core.apple.aap.protocol.AapSetting
 import org.junit.Test
+import org.robolectric.annotation.Config
 import testhelpers.compose.BaseComposeRobolectricTest
 
 /**
@@ -124,5 +133,46 @@ class BatteryLevelStateTest : BaseComposeRobolectricTest() {
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription).not())
         composeRule.onNodeWithText("60%")
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription).not())
+    }
+
+    @Test
+    fun mixedLiveUnknownAndCachedSlots() {
+        val cached = MockPodDataProvider.dualPodCachedOnly().cached!!
+        val mixed = MockPodDataProvider.dualPodBatteries(left = 0.76f, right = null, case = null)
+            .copy(cached = cached.copy(left = null, right = null, isCaseCharging = true))
+        setDualPods(mixed, collapsed = false)
+
+        composeRule.onNodeWithText("76%").assertExists()
+        composeRule.onNodeWithText(context.getString(R.string.general_value_not_available_label)).assertExists()
+        composeRule.onNodeWithText("80%").assertExists()
+        composeRule.onAllNodesWithText(context.getString(R.string.podtide_battery_source_cache)).assertCountEquals(1)
+        composeRule.onNodeWithContentDescription(context.getString(R.string.pods_charging_label)).assertDoesNotExist()
+    }
+
+    @Test
+    fun optimizedChargingAndBatterySource() {
+        val device = MockPodDataProvider.dualPodFullyLoaded()
+        val battery = AapPodState.Battery(
+            type = AapPodState.BatteryType.LEFT,
+            percent = 0.81f,
+            charging = AapPodState.ChargingState.CHARGING_OPTIMIZED,
+        )
+        setDualPods(device.copy(aap = device.aap!!.copy(batteries = mapOf(battery.type to battery))), collapsed = false)
+
+        composeRule.onNodeWithText(context.getString(R.string.pods_charging_optimized_label)).assertExists()
+        composeRule.onNodeWithText(context.getString(R.string.podtide_status_aap_ready)).performClick()
+        composeRule.onNodeWithText(context.getString(R.string.podtide_battery_source_aap), substring = true).assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h1000dp")
+    fun pendingModeDoesNotReplaceConfirmedSelection() {
+        val device = MockPodDataProvider.dualPodFullyLoaded()
+        val pending = AapSetting.AncMode.Value.TRANSPARENCY
+        setDualPods(device.copy(aap = device.aap!!.copy(pendingAncMode = pending)), collapsed = false)
+        val label = context.getString(R.string.anc_mode_transparency)
+        composeRule.onNodeWithContentDescription(context.getString(R.string.anc_mode_on)).assertIsSelected()
+        composeRule.onNodeWithContentDescription(label).assertIsNotSelected()
+        composeRule.onNodeWithText(context.getString(R.string.anc_mode_waiting_confirm, label)).assertExists()
     }
 }

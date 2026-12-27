@@ -32,3 +32,7 @@ The updated adaptive launcher foreground and monochrome icon are project-origina
 ## PodTide 0.5.0 Ocean Teal adaptive icon, 2026-12-01
 
 `app/src/main/res/mipmap-anydpi-v26/ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `app/src/main/res/drawable/ic_launcher_monochrome.xml`, and `docs/assets/podtide-icon.png` are project-original Ocean Teal abstract ribbon-and-wave vector/rendered assets created specifically for PodTide 0.5.0 and distributed under GPL-3.0. No Apple logo, official artwork, or proprietary font is included.
+
+## PodTide 0.6.0 Ocean Slate README preview posters, 2026-12-27
+
+`docs/assets/preview-01-cover.jpg`, `docs/assets/preview-02-popup.jpg`, `docs/assets/preview-03-battery.jpg`, `docs/assets/preview-04-controls.jpg`, and `docs/assets/preview-05-smart.jpg` are project-original promotional preview composites rendered from PodTide's own production Compose UI previews, `docs/assets/podtide-icon.png`, and HTML/CSS templates distributed under GPL-3.0. No Apple marketing artwork, Apple logo, or third-party promotional imagery is included.

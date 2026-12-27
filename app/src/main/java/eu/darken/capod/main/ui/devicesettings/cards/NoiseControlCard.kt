@@ -265,7 +265,7 @@ private fun AdaptiveNoiseSlider(
             enabled = enabled && isAdaptiveMode,
             onLevelChange = onLevelChange,
             showHeader = true,
-            showDescription = isAdaptiveMode,
+            showDescription = false,
             deviceKey = deviceKey,
         )
         if (!isAdaptiveMode) {

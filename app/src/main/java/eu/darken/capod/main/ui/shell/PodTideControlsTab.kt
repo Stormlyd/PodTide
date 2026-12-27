@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -88,6 +89,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import eu.darken.capod.R
+import eu.darken.capod.common.appleui.AppleCardMetrics
 import eu.darken.capod.common.appleui.AppleGroupedSection
 import eu.darken.capod.common.appleui.AppleInsetDivider
 import eu.darken.capod.common.appleui.AppleNavigationRow
@@ -95,6 +97,7 @@ import eu.darken.capod.common.appleui.ApplePageHeader
 import eu.darken.capod.common.appleui.AppleSwitchRow
 import eu.darken.capod.common.appleui.AppleTokens
 import eu.darken.capod.common.appleui.currentHapticView
+import eu.darken.capod.common.appleui.oceanSlateBackdrop
 import eu.darken.capod.common.appleui.rememberSliderHapticTracker
 import eu.darken.capod.common.appleui.tabularNumbers
 import eu.darken.capod.main.ui.components.icon
@@ -109,7 +112,6 @@ import eu.darken.capod.main.ui.overview.cards.components.MissingPairedDeviceBann
 import eu.darken.capod.main.ui.settings.general.GeneralSettingsViewModel
 import eu.darken.capod.monitor.core.AapStage
 import eu.darken.capod.monitor.core.CustomEqSupport
-import eu.darken.capod.monitor.core.PodDevice
 import eu.darken.capod.monitor.core.resolvedAncCycleMask
 import eu.darken.capod.pods.core.apple.PodModel
 import eu.darken.capod.pods.core.apple.aap.AapFailureReason
@@ -188,10 +190,10 @@ fun PodTideControlsTab(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.canvas)
+                .oceanSlateBackdrop(palette)
                 .statusBarsPadding(),
             contentPadding = PaddingValues(
-                top = 4.dp,
+                top = 6.dp,
                 bottom = bottomContentPadding.calculateBottomPadding() + 96.dp,
             ),
         ) {
@@ -222,8 +224,8 @@ fun PodTideControlsTab(
                         Spacer(Modifier.height(16.dp))
                         Button(
                             onClick = onAddDevice,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                            shape = AppleCardMetrics.SmallShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                         ) {
                             Text(stringResource(R.string.podtide_add_device), fontWeight = FontWeight.SemiBold)
                         }
@@ -281,10 +283,10 @@ fun PodTideControlsTab(
         onHeartRateClick = onHeartRateClick,
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.canvas)
+            .oceanSlateBackdrop(palette)
             .statusBarsPadding(),
         contentPadding = PaddingValues(
-            top = 4.dp,
+            top = 6.dp,
             bottom = bottomContentPadding.calculateBottomPadding() + 96.dp,
         ),
         headerContent = {
@@ -300,14 +302,15 @@ fun PodTideControlsTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                            .padding(horizontal = AppleCardMetrics.PageInset, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         profiles.forEach { profile ->
                             val isSelected = selectedProfileId == profile.id
                             Surface(
                                 shape = RoundedCornerShape(100.dp),
-                                color = if (isSelected) palette.accent else palette.cardSurface,
+                                color = if (isSelected) palette.selectedContainer else palette.cardSurface,
+                                border = if (isSelected) null else BorderStroke(0.75.dp, palette.cardBorder),
                                 tonalElevation = 0.dp,
                                 modifier = Modifier.clickable { onSelectProfile(profile.id) },
                             ) {
@@ -315,7 +318,7 @@ fun PodTideControlsTab(
                                     text = profile.label,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (isSelected) Color.White else palette.primaryInk,
+                                    color = if (isSelected) palette.onSelectedContainer else palette.primaryInk,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                     maxLines = 1,
                                 )
@@ -441,7 +444,7 @@ fun PodTideDeviceControlsContent(
             item(key = "controls_missing_pair") {
                 MissingPairedDeviceBanner(
                     onClick = onEditProfile,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = AppleCardMetrics.PageInset, vertical = 8.dp),
                 )
             }
         }
@@ -454,11 +457,11 @@ fun PodTideDeviceControlsContent(
                 Button(
                     onClick = onForceConnect,
                     enabled = !connecting,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    shape = AppleCardMetrics.SmallShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .padding(horizontal = AppleCardMetrics.PageInset, vertical = 6.dp)
                         .height(48.dp),
                 ) {
                     if (connecting) {
@@ -499,7 +502,7 @@ fun PodTideDeviceControlsContent(
                 ) {
                     AppleSwitchRow(
                         title = stringResource(R.string.settings_autoconnect_label),
-                        subtitle = stringResource(R.string.settings_autoconnect_description),
+                        infoText = stringResource(R.string.settings_autoconnect_description),
                         checked = reactions.autoConnect,
                         onCheckedChange = onAutoConnectChange,
                         icon = Icons.Rounded.BluetoothConnected,
@@ -518,7 +521,8 @@ fun PodTideDeviceControlsContent(
                     AppleInsetDivider()
                     AppleSwitchRow(
                         title = stringResource(R.string.settings_popup_status_label),
-                        subtitle = stringResource(R.string.settings_popup_status_description),
+                        subtitle = stringResource(R.string.podtide_cue_popup_status),
+                        infoText = stringResource(R.string.settings_popup_status_description),
                         checked = reactions.showStatusPopUp,
                         onCheckedChange = onShowStatusPopUpChange,
                         icon = Icons.Rounded.NotificationsActive,
@@ -529,7 +533,7 @@ fun PodTideDeviceControlsContent(
                         AppleInsetDivider()
                         AppleSwitchRow(
                             title = stringResource(R.string.popup_style_bottom),
-                            subtitle = stringResource(R.string.popup_styles_bottom_summary),
+                            infoText = stringResource(R.string.popup_styles_bottom_summary),
                             checked = generalState.showBottomPopup,
                             onCheckedChange = onShowBottomPopupChange,
                             icon = Icons.Rounded.Tune,
@@ -539,7 +543,7 @@ fun PodTideDeviceControlsContent(
                         AppleInsetDivider()
                         AppleSwitchRow(
                             title = stringResource(R.string.settings_monitoring_enabled_label),
-                            subtitle = stringResource(R.string.settings_monitoring_enabled_description),
+                            infoText = stringResource(R.string.settings_monitoring_enabled_description),
                             checked = generalState.monitoringEnabled,
                             onCheckedChange = onMonitoringEnabledChange,
                             icon = Icons.Rounded.BluetoothSearching,
@@ -551,10 +555,12 @@ fun PodTideDeviceControlsContent(
                         AppleInsetDivider()
                         AppleNavigationRow(
                             title = stringResource(R.string.settings_companion_wake_label),
+                            badge = stringResource(R.string.podtide_badge_experimental),
                             subtitle = when {
                                 !deviceState.isCompanionSupported -> stringResource(R.string.settings_companion_wake_unsupported)
-                                else -> stringResource(R.string.settings_companion_wake_description)
+                                else -> stringResource(R.string.podtide_cue_companion_wake)
                             },
+                            infoText = stringResource(R.string.settings_companion_wake_description),
                             value = when {
                                 !deviceState.isCompanionSupported -> null
                                 deviceState.isCompanionAssociated -> stringResource(R.string.settings_companion_wake_associated)
@@ -574,7 +580,8 @@ fun PodTideDeviceControlsContent(
                     AppleInsetDivider()
                     AppleNavigationRow(
                         title = stringResource(R.string.settings_background_help_title),
-                        subtitle = stringResource(R.string.settings_background_help_summary),
+                        subtitle = stringResource(R.string.podtide_cue_background_help),
+                        infoText = stringResource(R.string.settings_background_help_summary),
                         icon = Icons.Rounded.BatteryChargingFull,
                         iconBackground = palette.amber,
                         onClick = onOpenBackgroundHelp,
@@ -583,21 +590,20 @@ fun PodTideDeviceControlsContent(
             }
         }
 
-        // ── Group 2: Wearing & Smart Reactions ────────────────────────────────
+        // ── Group 2: Wearing & Playback ───────────────────────────────────────
         if (device != null && features != null && device.hasSelectedPairedDevice) {
-            val convAwareness = device.conversationalAwareness
-            val showConv = device.isAapConnected && features.hasConversationAwareness && convAwareness != null
             val showSleep = device.isAapConnected && features.hasSleepDetection
-            if (features.hasEarDetection || showConv || showSleep) {
+            if (features.hasEarDetection || showSleep) {
                 item(key = "group_wear_reactions") {
                     AppleGroupedSection(
-                        title = stringResource(R.string.podtide_section_wear_reactions),
+                        title = stringResource(R.string.podtide_section_wear_playback),
                     ) {
                         var needsDivider = false
                         if (features.hasEarDetection) {
                             AppleSwitchRow(
                                 title = stringResource(R.string.settings_autopplay_label),
-                                subtitle = stringResource(R.string.settings_autoplay_description),
+                                subtitle = stringResource(R.string.podtide_cue_autoplay),
+                                infoText = stringResource(R.string.settings_autoplay_description),
                                 checked = reactions.autoPlay,
                                 onCheckedChange = onAutoPlayChange,
                                 icon = Icons.Rounded.PlayCircle,
@@ -607,7 +613,8 @@ fun PodTideDeviceControlsContent(
                                 AppleInsetDivider()
                                 AppleSwitchRow(
                                     title = stringResource(R.string.settings_start_music_on_wear_label),
-                                    subtitle = stringResource(R.string.settings_start_music_on_wear_description),
+                                    subtitle = stringResource(R.string.podtide_cue_start_music),
+                                    infoText = stringResource(R.string.settings_start_music_on_wear_description),
                                     checked = reactions.startMusicOnWear,
                                     onCheckedChange = onStartMusicOnWearChange,
                                     icon = Icons.Rounded.MusicNote,
@@ -617,7 +624,7 @@ fun PodTideDeviceControlsContent(
                             AppleInsetDivider()
                             AppleSwitchRow(
                                 title = stringResource(R.string.settings_autopause_label),
-                                subtitle = stringResource(R.string.settings_autopause_description),
+                                infoText = stringResource(R.string.settings_autopause_description),
                                 checked = reactions.autoPause,
                                 onCheckedChange = onAutoPauseChange,
                                 icon = Icons.Rounded.PauseCircle,
@@ -631,7 +638,8 @@ fun PodTideDeviceControlsContent(
                                 AppleInsetDivider()
                                 AppleSwitchRow(
                                     title = stringResource(R.string.settings_onepod_mode_label),
-                                    subtitle = stringResource(R.string.settings_onepod_mode_description),
+                                    subtitle = stringResource(R.string.podtide_cue_onepod),
+                                    infoText = stringResource(R.string.settings_onepod_mode_description),
                                     checked = reactions.onePodMode,
                                     onCheckedChange = onOnePodModeChange,
                                     icon = Icons.Rounded.Headphones,
@@ -642,71 +650,13 @@ fun PodTideDeviceControlsContent(
                             needsDivider = true
                         }
 
-                        if (showConv) {
-                            if (needsDivider) AppleInsetDivider()
-                            AppleSwitchRow(
-                                title = stringResource(R.string.conversation_awareness_label),
-                                subtitle = stringResource(R.string.device_settings_conversation_awareness_description),
-                                checked = convAwareness!!.enabled,
-                                onCheckedChange = onConversationalAwarenessChange,
-                                icon = Icons.Rounded.Hearing,
-                                iconBackground = palette.accent,
-                                enabled = aapReady,
-                            )
-                            if (convAwareness.enabled) {
-                                AppleInsetDivider()
-                                AppleNavigationRow(
-                                    title = stringResource(R.string.settings_conversation_action_label),
-                                    value = stringResource(reactions.conversationAction.labelRes),
-                                    icon = Icons.Rounded.RecordVoiceOver,
-                                    iconBackground = palette.indigo,
-                                    enabled = aapReady,
-                                    onClick = { showConversationActionDialog = true },
-                                )
-                                if (reactions.conversationAction == ConversationAction.LOWER_VOLUME) {
-                                    AppleInsetDivider()
-                                    AppleNavigationRow(
-                                        title = stringResource(R.string.settings_conversation_volume_mode_label),
-                                        value = stringResource(
-                                            when (reactions.conversationVolumeMode) {
-                                                ConversationVolumeMode.RELATIVE_REDUCTION -> R.string.settings_conversation_volume_mode_relative
-                                                ConversationVolumeMode.ABSOLUTE_TARGET -> R.string.settings_conversation_volume_mode_absolute
-                                            }
-                                        ),
-                                        icon = Icons.AutoMirrored.Rounded.VolumeDown,
-                                        iconBackground = palette.teal,
-                                        enabled = aapReady,
-                                        onClick = { showConversationVolumeModeDialog = true },
-                                    )
-                                    AppleInsetDivider()
-                                    if (reactions.conversationVolumeMode == ConversationVolumeMode.RELATIVE_REDUCTION) {
-                                        CompactAppleSliderRow(
-                                            title = stringResource(R.string.settings_conversation_volume_reduction_label),
-                                            value = reactions.conversationVolumeReduction,
-                                            range = ReactionConfig.MIN_CONVERSATION_VOLUME_REDUCTION..ReactionConfig.MAX_CONVERSATION_VOLUME_REDUCTION,
-                                            enabled = aapReady,
-                                            onFinished = onConversationVolumeReductionChange,
-                                        )
-                                    } else {
-                                        CompactAppleSliderRow(
-                                            title = stringResource(R.string.settings_conversation_volume_target_label),
-                                            value = reactions.conversationVolumeTarget,
-                                            range = ReactionConfig.MIN_CONVERSATION_VOLUME_TARGET..ReactionConfig.MAX_CONVERSATION_VOLUME_TARGET,
-                                            enabled = aapReady,
-                                            onFinished = onConversationVolumeTargetChange,
-                                        )
-                                    }
-                                }
-                            }
-                            needsDivider = true
-                        }
-
                         if (showSleep) {
                             if (needsDivider) AppleInsetDivider()
                             val sleepDet = device.sleepDetection ?: AapSetting.SleepDetection(enabled = true)
                             AppleSwitchRow(
                                 title = stringResource(R.string.device_settings_sleep_detection_label),
-                                subtitle = stringResource(R.string.device_settings_sleep_detection_description),
+                                subtitle = stringResource(R.string.podtide_cue_sleep),
+                                infoText = stringResource(R.string.device_settings_sleep_detection_description),
                                 checked = sleepDet.enabled,
                                 onCheckedChange = onSleepDetectionChange,
                                 icon = Icons.Rounded.Nightlight,
@@ -719,225 +669,25 @@ fun PodTideDeviceControlsContent(
             }
         }
 
-        // ── Group 3: Stem Press & Head Gestures ───────────────────────────────
-        val showHeadTrackingEntries = effectiveFeatures?.hasHeadTracking == true
-        val showHeadGesturesRow = headGestureConfig != null &&
-            (effectiveFeatures == null || effectiveFeatures.hasHeadTracking)
-        val ancMode = device?.ancMode
-        val cycleMask = device?.resolvedAncCycleMask
-        val showPressControlsNav = device != null && features != null &&
-            device.hasSelectedPairedDevice && device.isAapConnected && (
-            (features.hasStemConfig && device.stemConfig != null) ||
-                (features.hasPressSpeed && device.pressSpeed != null) ||
-                (features.hasPressHoldDuration && device.pressHoldDuration != null) ||
-                (features.hasEndCallMuteMic && device.endCallMuteMic != null)
-            )
-        val showCycleRow = device != null && features != null && device.hasSelectedPairedDevice &&
-            features.hasListeningModeCycle && ancMode != null && cycleMask != null
-        val showAllowOffRow = device != null && features != null && device.hasSelectedPairedDevice &&
-            features.hasAllowOffOption && ancMode != null
-        val showNcOneRow = device != null && features != null && device.hasSelectedPairedDevice &&
-            features.hasNcOneAirpod && device.ncWithOneAirPod != null
-        val showVolSwipeRow = device != null && features != null && device.hasSelectedPairedDevice &&
-            device.isAapConnected && features.hasVolumeSwipe && device.volumeSwipe != null
-        val showVolSwipeLenRow = device != null && features != null && device.hasSelectedPairedDevice &&
-            device.isAapConnected && features.hasVolumeSwipeLength && device.volumeSwipeLength != null
-
-        val hasAnyGroup3Row = showPressControlsNav || showCycleRow || showAllowOffRow ||
-            showNcOneRow || showVolSwipeRow || showVolSwipeLenRow ||
-            showHeadTrackingEntries || showHeadGesturesRow
-
-        if (hasAnyGroup3Row) {
-            item(key = "group_press_gestures") {
-                val cycleSummary = if (ancMode != null && cycleMask != null) {
-                    ancMode.supported
-                        .filter { mode -> (cycleMask and modeCycleBit(mode)) != 0 }
-                        .joinToString(" · ") { it.shortLabel(context) }
-                } else null
-                val showOfflineFooter = !aapReady && device != null &&
-                    !failureReason.isPhoneStackUnsupported && !failureReason.isChannelContention
-
-                AppleGroupedSection(
-                    title = stringResource(R.string.podtide_section_press_gestures),
-                    footer = if (showOfflineFooter) stringResource(R.string.podtide_aap_offline_hint) else null,
-                ) {
-                    var needsDivider = false
-
-                    if (showPressControlsNav) {
-                        AppleNavigationRow(
-                            title = stringResource(R.string.press_controls_title),
-                            subtitle = stringResource(R.string.press_controls_nav_description),
-                            icon = Icons.Rounded.TouchApp,
-                            iconBackground = palette.accent,
-                            enabled = aapReady,
-                            onClick = onPressControlsClick,
-                        )
-                        needsDivider = true
-                    }
-
-                    if (showCycleRow && cycleSummary != null) {
-                        if (needsDivider) AppleInsetDivider()
-                        AppleNavigationRow(
-                            title = stringResource(R.string.device_settings_listening_mode_cycle_label),
-                            subtitle = cycleSummary,
-                            icon = Icons.Rounded.Loop,
-                            iconBackground = palette.teal,
-                            enabled = aapReady,
-                            onClick = { setCycleDialogVisible(true) },
-                        )
-                        needsDivider = true
-                    }
-
-                    if (showAllowOffRow && device != null) {
-                        if (needsDivider) AppleInsetDivider()
-                        AppleSwitchRow(
-                            title = stringResource(R.string.device_settings_allow_off_label),
-                            subtitle = stringResource(R.string.device_settings_allow_off_description),
-                            checked = device.allowOffOption?.enabled != false,
-                            onCheckedChange = onAllowOffOptionChange,
-                            icon = Icons.Rounded.DoNotDisturbOn,
-                            iconBackground = palette.slateBadge,
-                            enabled = aapReady,
-                        )
-                        needsDivider = true
-                    }
-
-                    if (showNcOneRow && device != null) {
-                        if (needsDivider) AppleInsetDivider()
-                        AppleSwitchRow(
-                            title = stringResource(R.string.device_settings_nc_one_airpod_label),
-                            subtitle = stringResource(R.string.device_settings_nc_one_airpod_description),
-                            checked = device.ncWithOneAirPod!!.enabled,
-                            onCheckedChange = onNcWithOneAirPodChange,
-                            icon = Icons.Rounded.Headphones,
-                            iconBackground = palette.indigo,
-                            enabled = aapReady,
-                        )
-                        needsDivider = true
-                    }
-
-                    if (showVolSwipeRow && device != null) {
-                        if (needsDivider) AppleInsetDivider()
-                        AppleSwitchRow(
-                            title = stringResource(R.string.device_settings_volume_swipe_label),
-                            subtitle = stringResource(R.string.device_settings_volume_swipe_description),
-                            checked = device.volumeSwipe!!.enabled,
-                            onCheckedChange = onVolumeSwipeChange,
-                            icon = Icons.Rounded.Swipe,
-                            iconBackground = palette.purple,
-                            enabled = aapReady,
-                        )
-                        needsDivider = true
-                    }
-
-                    if (showVolSwipeLenRow && device != null) {
-                        if (needsDivider) AppleInsetDivider()
-                        AppleNavigationRow(
-                            title = stringResource(R.string.device_settings_volume_swipe_length_label),
-                            value = volumeSwipeLengthLabel(device.volumeSwipeLength!!.value),
-                            icon = Icons.Rounded.Swipe,
-                            iconBackground = palette.purple,
-                            enabled = aapReady,
-                            onClick = { showSwipeLengthDialog = true },
-                        )
-                        needsDivider = true
-                    }
-
-                    if (showHeadTrackingEntries) {
-                        if (needsDivider) AppleInsetDivider()
-                        AppleNavigationRow(
-                            title = stringResource(R.string.head_preview_title),
-                            subtitle = stringResource(R.string.head_preview_entry_description),
-                            icon = Icons.Rounded.Sensors,
-                            iconBackground = palette.indigo,
-                            onClick = onHeadPreviewClick,
-                            modifier = Modifier.testTag("head_preview_entry"),
-                        )
-                        needsDivider = true
-                    }
-
-                    if (showHeadGesturesRow && headGestureConfig != null) {
-                        if (needsDivider) AppleInsetDivider()
-                        AppleSwitchRow(
-                            title = stringResource(R.string.head_gestures_title),
-                            subtitle = stringResource(R.string.head_gestures_description),
-                            checked = headGestureConfig.enabled,
-                            onCheckedChange = { enabled ->
-                                onHeadGestureConfigChange(headGestureConfig.copy(enabled = enabled))
-                                if (enabled && (headGestureConfig.calls || headGestureConfig.media)) ensureCallPermissions()
-                            },
-                            icon = Icons.Rounded.Headphones,
-                            iconBackground = palette.signalGreen,
-                        )
-                        if (headGestureConfig.enabled) {
-                            AppleInsetDivider()
-                            AppleSwitchRow(
-                                title = stringResource(R.string.head_gestures_calls),
-                                subtitle = stringResource(R.string.head_gestures_calls_description),
-                                checked = headGestureConfig.calls,
-                                onCheckedChange = { enabled ->
-                                    onHeadGestureConfigChange(headGestureConfig.copy(calls = enabled))
-                                    if (enabled) ensureCallPermissions()
-                                },
-                                icon = Icons.Rounded.Phone,
-                                iconBackground = palette.signalGreen,
-                            )
-                            AppleInsetDivider()
-                            AppleSwitchRow(
-                                title = stringResource(R.string.head_gestures_media),
-                                subtitle = stringResource(R.string.head_gestures_media_description),
-                                checked = headGestureConfig.media,
-                                onCheckedChange = { enabled ->
-                                    onHeadGestureConfigChange(headGestureConfig.copy(media = enabled))
-                                },
-                                icon = Icons.Rounded.MusicNote,
-                                iconBackground = palette.coral,
-                            )
-                            if (headGestureConfig.media) {
-                                AppleInsetDivider()
-                                AppleNavigationRow(
-                                    title = stringResource(R.string.head_gestures_nod),
-                                    value = gestureActionText(headGestureConfig.nod),
-                                    icon = Icons.Rounded.MusicNote,
-                                    iconBackground = palette.coral,
-                                    onClick = { showNodActionDialog = true },
-                                )
-                                AppleInsetDivider()
-                                AppleNavigationRow(
-                                    title = stringResource(R.string.head_gestures_shake),
-                                    value = gestureActionText(headGestureConfig.shake),
-                                    icon = Icons.Rounded.MusicNote,
-                                    iconBackground = palette.coral,
-                                    onClick = { showShakeActionDialog = true },
-                                )
-                            }
-                            AppleInsetDivider()
-                            AppleNavigationRow(
-                                title = stringResource(R.string.head_gestures_sensitivity),
-                                value = headGestureConfig.threshold.toString(),
-                                icon = Icons.Rounded.Tune,
-                                iconBackground = palette.slateBadge,
-                                onClick = { showSensitivityDialog = true },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // ── Group 4: Sound & Battery Care ─────────────────────────────────────
-        val showHeartRateRow = effectiveModel == PodModel.AIRPODS_PRO3
+        // ── Group 3: Sound & Audio ────────────────────────────────────────────
         val showCustomEqRow = device != null && device.hasSelectedPairedDevice && effectiveFeatures?.hasCustomEq == true
-        val showDeviceBatterySection = device != null && features != null && device.hasSelectedPairedDevice
-        if (showDeviceBatterySection || showHeartRateRow || showCustomEqRow) {
-            item(key = "group_sound_battery") {
-                val personalizedVol = device?.personalizedVolume
-                val toneVol = device?.toneVolume
-                val micMode = device?.microphoneMode
-                val chargeCap = device?.dynamicEndOfCharge?.takeIf { features?.hasDynamicEndOfCharge == true }
+        val convAwareness = device?.conversationalAwareness
+        val showConv = device != null && features != null && device.hasSelectedPairedDevice &&
+            device.isAapConnected && features.hasConversationAwareness && convAwareness != null
+        val personalizedVol = device?.personalizedVolume
+        val showPersonalizedVol = device != null && features != null && device.hasSelectedPairedDevice &&
+            device.isAapConnected && features.hasPersonalizedVolume && personalizedVol != null
+        val toneVol = device?.toneVolume
+        val showToneVol = device != null && features != null && device.hasSelectedPairedDevice &&
+            device.isAapConnected && features.hasToneVolume && toneVol != null
+        val micMode = device?.microphoneMode
+        val showMicMode = device != null && features != null && device.hasSelectedPairedDevice &&
+            device.isAapConnected && features.hasMicrophoneMode && micMode != null
 
+        if (showCustomEqRow || showConv || showPersonalizedVol || showToneVol || showMicMode) {
+            item(key = "group_sound_audio") {
                 AppleGroupedSection(
-                    title = stringResource(R.string.podtide_section_sound_battery),
+                    title = stringResource(R.string.podtide_section_sound_audio),
                 ) {
                     var needsDivider = false
 
@@ -970,13 +720,72 @@ fun PodTideDeviceControlsContent(
                         needsDivider = true
                     }
 
-                    if (device != null && features != null && device.isAapConnected &&
-                        features.hasPersonalizedVolume && personalizedVol != null
-                    ) {
+                    if (showConv && convAwareness != null) {
+                        if (needsDivider) AppleInsetDivider()
+                        AppleSwitchRow(
+                            title = stringResource(R.string.conversation_awareness_label),
+                            subtitle = stringResource(R.string.podtide_cue_conversation),
+                            infoText = stringResource(R.string.device_settings_conversation_awareness_description),
+                            checked = convAwareness.enabled,
+                            onCheckedChange = onConversationalAwarenessChange,
+                            icon = Icons.Rounded.Hearing,
+                            iconBackground = palette.accent,
+                            enabled = aapReady,
+                        )
+                        if (convAwareness.enabled) {
+                            AppleInsetDivider()
+                            AppleNavigationRow(
+                                title = stringResource(R.string.settings_conversation_action_label),
+                                value = stringResource(reactions.conversationAction.labelRes),
+                                icon = Icons.Rounded.RecordVoiceOver,
+                                iconBackground = palette.indigo,
+                                enabled = aapReady,
+                                onClick = { showConversationActionDialog = true },
+                            )
+                            if (reactions.conversationAction == ConversationAction.LOWER_VOLUME) {
+                                AppleInsetDivider()
+                                AppleNavigationRow(
+                                    title = stringResource(R.string.settings_conversation_volume_mode_label),
+                                    value = stringResource(
+                                        when (reactions.conversationVolumeMode) {
+                                            ConversationVolumeMode.RELATIVE_REDUCTION -> R.string.settings_conversation_volume_mode_relative
+                                            ConversationVolumeMode.ABSOLUTE_TARGET -> R.string.settings_conversation_volume_mode_absolute
+                                        }
+                                    ),
+                                    icon = Icons.AutoMirrored.Rounded.VolumeDown,
+                                    iconBackground = palette.teal,
+                                    enabled = aapReady,
+                                    onClick = { showConversationVolumeModeDialog = true },
+                                )
+                                AppleInsetDivider()
+                                if (reactions.conversationVolumeMode == ConversationVolumeMode.RELATIVE_REDUCTION) {
+                                    CompactAppleSliderRow(
+                                        title = stringResource(R.string.settings_conversation_volume_reduction_label),
+                                        value = reactions.conversationVolumeReduction,
+                                        range = ReactionConfig.MIN_CONVERSATION_VOLUME_REDUCTION..ReactionConfig.MAX_CONVERSATION_VOLUME_REDUCTION,
+                                        enabled = aapReady,
+                                        onFinished = onConversationVolumeReductionChange,
+                                    )
+                                } else {
+                                    CompactAppleSliderRow(
+                                        title = stringResource(R.string.settings_conversation_volume_target_label),
+                                        value = reactions.conversationVolumeTarget,
+                                        range = ReactionConfig.MIN_CONVERSATION_VOLUME_TARGET..ReactionConfig.MAX_CONVERSATION_VOLUME_TARGET,
+                                        enabled = aapReady,
+                                        onFinished = onConversationVolumeTargetChange,
+                                    )
+                                }
+                            }
+                        }
+                        needsDivider = true
+                    }
+
+                    if (showPersonalizedVol && personalizedVol != null) {
                         if (needsDivider) AppleInsetDivider()
                         AppleSwitchRow(
                             title = stringResource(R.string.device_settings_personalized_volume_label),
-                            subtitle = stringResource(R.string.device_settings_personalized_volume_description),
+                            subtitle = stringResource(R.string.podtide_cue_personalized_vol),
+                            infoText = stringResource(R.string.device_settings_personalized_volume_description),
                             checked = personalizedVol.enabled,
                             onCheckedChange = onPersonalizedVolumeChange,
                             icon = Icons.AutoMirrored.Rounded.VolumeUp,
@@ -986,13 +795,10 @@ fun PodTideDeviceControlsContent(
                         needsDivider = true
                     }
 
-                    if (device != null && features != null && device.isAapConnected &&
-                        features.hasToneVolume && toneVol != null
-                    ) {
+                    if (showToneVol && toneVol != null) {
                         if (needsDivider) AppleInsetDivider()
                         CompactAppleSliderRow(
                             title = stringResource(R.string.device_settings_tone_volume_label),
-                            subtitle = stringResource(R.string.device_settings_tone_volume_description),
                             value = toneVol.level,
                             range = 15..100,
                             enabled = aapReady,
@@ -1001,26 +807,249 @@ fun PodTideDeviceControlsContent(
                         needsDivider = true
                     }
 
-                    if (device != null && features != null && device.isAapConnected &&
-                        features.hasMicrophoneMode && micMode != null
-                    ) {
+                    if (showMicMode && micMode != null) {
                         if (needsDivider) AppleInsetDivider()
                         AppleNavigationRow(
                             title = stringResource(R.string.device_settings_microphone_mode_label),
                             value = micModeText(micMode.mode),
                             icon = Icons.Rounded.Mic,
-                            iconBackground = palette.coral,
+                            iconBackground = palette.teal,
                             enabled = aapReady,
                             onClick = { showMicDialog = true },
+                        )
+                    }
+                }
+            }
+        }
+
+        // ── Group 4: Stem Press & Head Gestures ───────────────────────────────
+        val showHeadTrackingEntries = effectiveFeatures?.hasHeadTracking == true
+        val showHeadGesturesRow = headGestureConfig != null &&
+            (effectiveFeatures == null || effectiveFeatures.hasHeadTracking)
+        val ancMode = device?.ancMode
+        val cycleMask = device?.resolvedAncCycleMask
+        val showPressControlsNav = device != null && features != null &&
+            device.hasSelectedPairedDevice && device.isAapConnected && (
+            (features.hasStemConfig && device.stemConfig != null) ||
+                (features.hasPressSpeed && device.pressSpeed != null) ||
+                (features.hasPressHoldDuration && device.pressHoldDuration != null) ||
+                (features.hasEndCallMuteMic && device.endCallMuteMic != null)
+            )
+        val showCycleRow = device != null && features != null && device.hasSelectedPairedDevice &&
+            features.hasListeningModeCycle && ancMode != null && cycleMask != null
+        val showAllowOffRow = device != null && features != null && device.hasSelectedPairedDevice &&
+            features.hasAllowOffOption && ancMode != null
+        val showNcOneRow = device != null && features != null && device.hasSelectedPairedDevice &&
+            features.hasNcOneAirpod && device.ncWithOneAirPod != null
+        val showVolSwipeRow = device != null && features != null && device.hasSelectedPairedDevice &&
+            device.isAapConnected && features.hasVolumeSwipe && device.volumeSwipe != null
+        val showVolSwipeLenRow = device != null && features != null && device.hasSelectedPairedDevice &&
+            device.isAapConnected && features.hasVolumeSwipeLength && device.volumeSwipeLength != null
+
+        val hasAnyGroup4Row = showPressControlsNav || showCycleRow || showAllowOffRow ||
+            showNcOneRow || showVolSwipeRow || showVolSwipeLenRow ||
+            showHeadTrackingEntries || showHeadGesturesRow
+
+        if (hasAnyGroup4Row) {
+            item(key = "group_press_gestures") {
+                val cycleSummary = if (ancMode != null && cycleMask != null) {
+                    ancMode.supported
+                        .filter { mode -> (cycleMask and modeCycleBit(mode)) != 0 }
+                        .joinToString(" · ") { it.shortLabel(context) }
+                } else null
+                val showOfflineFooter = !aapReady && device != null &&
+                    !failureReason.isPhoneStackUnsupported && !failureReason.isChannelContention
+
+                AppleGroupedSection(
+                    title = stringResource(R.string.podtide_section_press_gestures),
+                    footer = if (showOfflineFooter) stringResource(R.string.podtide_aap_offline_hint) else null,
+                ) {
+                    var needsDivider = false
+
+                    if (showPressControlsNav) {
+                        AppleNavigationRow(
+                            title = stringResource(R.string.press_controls_title),
+                            subtitle = stringResource(R.string.podtide_cue_press_controls),
+                            infoText = stringResource(R.string.press_controls_nav_description),
+                            icon = Icons.Rounded.TouchApp,
+                            iconBackground = palette.accent,
+                            enabled = aapReady,
+                            onClick = onPressControlsClick,
                         )
                         needsDivider = true
                     }
 
-                    if (chargeCap != null) {
+                    if (showCycleRow && cycleSummary != null) {
+                        if (needsDivider) AppleInsetDivider()
+                        AppleNavigationRow(
+                            title = stringResource(R.string.device_settings_listening_mode_cycle_label),
+                            value = cycleSummary,
+                            icon = Icons.Rounded.Loop,
+                            iconBackground = palette.teal,
+                            enabled = aapReady,
+                            onClick = { setCycleDialogVisible(true) },
+                        )
+                        needsDivider = true
+                    }
+
+                    if (showAllowOffRow && device != null) {
                         if (needsDivider) AppleInsetDivider()
                         AppleSwitchRow(
+                            title = stringResource(R.string.device_settings_allow_off_label),
+                            subtitle = stringResource(R.string.podtide_cue_allow_off),
+                            infoText = stringResource(R.string.device_settings_allow_off_description),
+                            checked = device.allowOffOption?.enabled != false,
+                            onCheckedChange = onAllowOffOptionChange,
+                            icon = Icons.Rounded.DoNotDisturbOn,
+                            iconBackground = palette.slateBadge,
+                            enabled = aapReady,
+                        )
+                        needsDivider = true
+                    }
+
+                    if (showNcOneRow && device != null) {
+                        if (needsDivider) AppleInsetDivider()
+                        AppleSwitchRow(
+                            title = stringResource(R.string.device_settings_nc_one_airpod_label),
+                            subtitle = stringResource(R.string.podtide_cue_nc_one),
+                            infoText = stringResource(R.string.device_settings_nc_one_airpod_description),
+                            checked = device.ncWithOneAirPod!!.enabled,
+                            onCheckedChange = onNcWithOneAirPodChange,
+                            icon = Icons.Rounded.Headphones,
+                            iconBackground = palette.indigo,
+                            enabled = aapReady,
+                        )
+                        needsDivider = true
+                    }
+
+                    if (showVolSwipeRow && device != null) {
+                        if (needsDivider) AppleInsetDivider()
+                        AppleSwitchRow(
+                            title = stringResource(R.string.device_settings_volume_swipe_label),
+                            infoText = stringResource(R.string.device_settings_volume_swipe_description),
+                            checked = device.volumeSwipe!!.enabled,
+                            onCheckedChange = onVolumeSwipeChange,
+                            icon = Icons.Rounded.Swipe,
+                            iconBackground = palette.purple,
+                            enabled = aapReady,
+                        )
+                        needsDivider = true
+                    }
+
+                    if (showVolSwipeLenRow && device != null) {
+                        if (needsDivider) AppleInsetDivider()
+                        AppleNavigationRow(
+                            title = stringResource(R.string.device_settings_volume_swipe_length_label),
+                            value = volumeSwipeLengthLabel(device.volumeSwipeLength!!.value),
+                            icon = Icons.Rounded.Swipe,
+                            iconBackground = palette.purple,
+                            enabled = aapReady,
+                            onClick = { showSwipeLengthDialog = true },
+                        )
+                        needsDivider = true
+                    }
+
+                    if (showHeadTrackingEntries) {
+                        if (needsDivider) AppleInsetDivider()
+                        AppleNavigationRow(
+                            title = stringResource(R.string.head_preview_title),
+                            subtitle = stringResource(R.string.podtide_cue_head_preview),
+                            infoText = stringResource(R.string.head_preview_entry_description),
+                            icon = Icons.Rounded.Sensors,
+                            iconBackground = palette.indigo,
+                            onClick = onHeadPreviewClick,
+                            modifier = Modifier.testTag("head_preview_entry"),
+                        )
+                        needsDivider = true
+                    }
+
+                    if (showHeadGesturesRow && headGestureConfig != null) {
+                        if (needsDivider) AppleInsetDivider()
+                        AppleSwitchRow(
+                            title = stringResource(R.string.head_gestures_title),
+                            infoText = stringResource(R.string.head_gestures_description),
+                            checked = headGestureConfig.enabled,
+                            onCheckedChange = { enabled ->
+                                onHeadGestureConfigChange(headGestureConfig.copy(enabled = enabled))
+                                if (enabled && (headGestureConfig.calls || headGestureConfig.media)) ensureCallPermissions()
+                            },
+                            icon = Icons.Rounded.Headphones,
+                            iconBackground = palette.accent,
+                        )
+                        if (headGestureConfig.enabled) {
+                            AppleInsetDivider()
+                            AppleSwitchRow(
+                                title = stringResource(R.string.head_gestures_calls),
+                                subtitle = stringResource(R.string.podtide_cue_head_calls),
+                                infoText = stringResource(R.string.head_gestures_calls_description),
+                                checked = headGestureConfig.calls,
+                                onCheckedChange = { enabled ->
+                                    onHeadGestureConfigChange(headGestureConfig.copy(calls = enabled))
+                                    if (enabled) ensureCallPermissions()
+                                },
+                                icon = Icons.Rounded.Phone,
+                                iconBackground = palette.signalGreen,
+                            )
+                            AppleInsetDivider()
+                            AppleSwitchRow(
+                                title = stringResource(R.string.head_gestures_media),
+                                subtitle = stringResource(R.string.podtide_cue_head_media),
+                                infoText = stringResource(R.string.head_gestures_media_description),
+                                checked = headGestureConfig.media,
+                                onCheckedChange = { enabled ->
+                                    onHeadGestureConfigChange(headGestureConfig.copy(media = enabled))
+                                },
+                                icon = Icons.Rounded.MusicNote,
+                                iconBackground = palette.indigo,
+                            )
+                            if (headGestureConfig.media) {
+                                AppleInsetDivider()
+                                AppleNavigationRow(
+                                    title = stringResource(R.string.head_gestures_nod),
+                                    value = gestureActionText(headGestureConfig.nod),
+                                    icon = Icons.Rounded.MusicNote,
+                                    iconBackground = palette.indigo,
+                                    onClick = { showNodActionDialog = true },
+                                )
+                                AppleInsetDivider()
+                                AppleNavigationRow(
+                                    title = stringResource(R.string.head_gestures_shake),
+                                    value = gestureActionText(headGestureConfig.shake),
+                                    icon = Icons.Rounded.MusicNote,
+                                    iconBackground = palette.indigo,
+                                    onClick = { showShakeActionDialog = true },
+                                )
+                            }
+                            AppleInsetDivider()
+                            AppleNavigationRow(
+                                title = stringResource(R.string.head_gestures_sensitivity),
+                                value = headGestureConfig.threshold.toString(),
+                                icon = Icons.Rounded.Tune,
+                                iconBackground = palette.slateBadge,
+                                onClick = { showSensitivityDialog = true },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Group 5: Battery & Health ─────────────────────────────────────────
+        val showHeartRateRow = effectiveModel == PodModel.AIRPODS_PRO3
+        val showDeviceBatterySection = device != null && features != null && device.hasSelectedPairedDevice
+        val chargeCap = device?.dynamicEndOfCharge?.takeIf { features?.hasDynamicEndOfCharge == true }
+        if (showDeviceBatterySection || showHeartRateRow) {
+            item(key = "group_sound_battery") {
+                AppleGroupedSection(
+                    title = stringResource(R.string.podtide_section_battery_health),
+                ) {
+                    var needsDivider = false
+
+                    if (chargeCap != null) {
+                        AppleSwitchRow(
                             title = stringResource(R.string.device_settings_charge_cap_label),
-                            subtitle = stringResource(R.string.device_settings_charge_cap_description),
+                            subtitle = stringResource(R.string.podtide_cue_charge_cap),
+                            infoText = stringResource(R.string.device_settings_charge_cap_description),
                             checked = chargeCap.enabled,
                             onCheckedChange = onDynamicEndOfChargeChange,
                             icon = Icons.Rounded.BatteryChargingFull,
@@ -1034,7 +1063,8 @@ fun PodTideDeviceControlsContent(
                         if (needsDivider) AppleInsetDivider()
                         AppleSwitchRow(
                             title = stringResource(R.string.device_battery_estimate_toggle_label),
-                            subtitle = stringResource(R.string.device_battery_estimate_card_desc),
+                            subtitle = stringResource(R.string.podtide_cue_battery_estimate),
+                            infoText = stringResource(R.string.device_battery_estimate_card_desc),
                             checked = deviceState.batteryEstimateEnabled,
                             onCheckedChange = onBatteryEstimateEnabledChange,
                             icon = Icons.Rounded.Schedule,
@@ -1043,7 +1073,7 @@ fun PodTideDeviceControlsContent(
                         AppleInsetDivider()
                         AppleNavigationRow(
                             title = stringResource(R.string.device_battery_estimate_reset_action),
-                            subtitle = stringResource(R.string.device_battery_estimate_reset_desc),
+                            infoText = stringResource(R.string.device_battery_estimate_reset_desc),
                             icon = Icons.Rounded.RestartAlt,
                             iconBackground = palette.slateBadge,
                             onClick = { showResetEstimateDialog = true },
@@ -1051,7 +1081,7 @@ fun PodTideDeviceControlsContent(
                         AppleInsetDivider()
                         AppleSwitchRow(
                             title = stringResource(R.string.settings_charged_notification_label),
-                            subtitle = stringResource(R.string.settings_charged_notification_description),
+                            infoText = stringResource(R.string.settings_charged_notification_description),
                             checked = reactions.notifyWhenCharged,
                             onCheckedChange = onNotifyWhenChargedChange,
                             icon = Icons.Rounded.NotificationsActive,
@@ -1081,7 +1111,7 @@ fun PodTideDeviceControlsContent(
                             AppleInsetDivider()
                             AppleSwitchRow(
                                 title = stringResource(R.string.settings_caselow_reminder_label),
-                                subtitle = stringResource(R.string.settings_caselow_reminder_description),
+                                infoText = stringResource(R.string.settings_caselow_reminder_description),
                                 checked = reactions.notifyWhenCaseLow,
                                 onCheckedChange = onNotifyWhenCaseLowChange,
                                 icon = Icons.Rounded.BatteryAlert,
@@ -1105,7 +1135,8 @@ fun PodTideDeviceControlsContent(
                         if (needsDivider) AppleInsetDivider()
                         AppleNavigationRow(
                             title = stringResource(R.string.heart_rate_title),
-                            subtitle = stringResource(R.string.heart_rate_entry_description),
+                            subtitle = stringResource(R.string.podtide_cue_heart_rate),
+                            infoText = stringResource(R.string.heart_rate_entry_description),
                             icon = Icons.Rounded.Favorite,
                             iconBackground = palette.coral,
                             onClick = onHeartRateClick,
@@ -1140,7 +1171,7 @@ fun PodTideDeviceControlsContent(
             onDismissRequest = { showEqSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = palette.cardSurface,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            shape = AppleCardMetrics.SheetShape,
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
                 Text(
@@ -1389,7 +1420,7 @@ private fun AppleAapStatusBanner(
                 TextButton(onClick = onRetry) {
                     Text(
                         text = stringResource(R.string.podtide_aap_retry_action),
-                        color = palette.accent,
+                        color = palette.accentInk,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -1436,7 +1467,7 @@ private fun CompactAppleSliderRow(
                 text = "$draft%",
                 style = MaterialTheme.typography.labelLarge.tabularNumbers(),
                 fontWeight = FontWeight.SemiBold,
-                color = palette.accent,
+                color = palette.accentInk,
             )
         }
         if (!subtitle.isNullOrBlank()) {

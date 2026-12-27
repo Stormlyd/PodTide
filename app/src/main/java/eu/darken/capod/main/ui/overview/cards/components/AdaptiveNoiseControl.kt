@@ -37,16 +37,21 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import eu.darken.capod.R
+import eu.darken.capod.common.appleui.AppleTokens
 import eu.darken.capod.common.appleui.PodTideHaptics
 import eu.darken.capod.common.appleui.currentHapticView
 import eu.darken.capod.common.appleui.rememberSliderHapticTracker
@@ -70,7 +75,7 @@ fun AdaptiveNoiseControl(
     onLevelChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
     showHeader: Boolean = true,
-    showDescription: Boolean = true,
+    showDescription: Boolean = false,
     deviceKey: Any? = null,
     darkGlass: Boolean = false,
 ) {
@@ -121,23 +126,26 @@ fun AdaptiveNoiseControl(
         label = "adaptiveThumbScale",
     )
 
-    val isDark = darkGlass || MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val accent = if (darkGlass) Color(0xFF0A84FF) else MaterialTheme.colorScheme.primary
-    val primaryTextColor = if (darkGlass) Color.White else MaterialTheme.colorScheme.onSurface
-    val secondaryTextColor = if (darkGlass) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val palette = AppleTokens.palette
+    val isDark = darkGlass || palette.isDark
+    val accent = if (darkGlass) Color.White else palette.accent
+    val highlightInk = if (darkGlass) Color.White else palette.accentInk
+    val primaryTextColor = if (darkGlass) Color.White else palette.primaryInk
+    val secondaryTextColor = if (darkGlass) Color.White.copy(alpha = 0.72f) else palette.secondaryInk
     val trackColor = when {
         darkGlass -> Color.White.copy(alpha = 0.22f)
-        isDark -> Color(0xFF38383A)
-        else -> Color(0xFFE5E5EA)
+        isDark -> Color(0xFF28394C)
+        else -> Color(0xFFD2DCE8)
     }
     val tickColor = when {
         darkGlass -> Color.White.copy(alpha = 0.45f)
-        isDark -> Color(0xFF636366)
-        else -> Color(0xFFC7C7CC)
+        isDark -> Color(0xFF566E87)
+        else -> Color(0xFFAAB8C8)
     }
     val thumbBorder = if (isDark) Color(0x33FFFFFF) else Color(0x1F000000)
     val thumbShadow = if (isDark) Color(0x66000000) else Color(0x24000000)
 
+    val sliderLabel = stringResource(R.string.adaptive_noise_strength_label)
     val stateLabel = when {
         draftLevel >= 55 -> stringResource(R.string.adaptive_noise_state_less_noise)
         draftLevel <= 45 -> stringResource(R.string.adaptive_noise_state_more_noise)
@@ -164,30 +172,21 @@ fun AdaptiveNoiseControl(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (enabled) Modifier else Modifier.alpha(0.48f))
-            .semantics { stateDescription = stateLabel },
+            .then(if (enabled) Modifier else Modifier.alpha(0.48f)),
     ) {
         if (showHeader) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = stringResource(R.string.adaptive_noise_strength_label),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = primaryTextColor,
-                )
+            val badge: @Composable () -> Unit = {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(100.dp))
                         .background(
                             if (draftLevel in 46..54) {
                                 if (darkGlass) Color.White.copy(alpha = 0.14f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                else palette.recessedTrack
+                            } else if (darkGlass) {
+                                Color.White.copy(alpha = 0.18f)
                             } else {
-                                accent.copy(alpha = if (darkGlass) 0.28f else 0.14f)
+                                palette.softTintContainer
                             }
                         )
                         .padding(horizontal = 10.dp, vertical = 3.dp),
@@ -201,19 +200,60 @@ fun AdaptiveNoiseControl(
                         } else if (darkGlass) {
                             Color.White
                         } else {
-                            accent
+                            palette.onSoftTintContainer
                         },
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            if (density.fontScale >= 1.25f) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.adaptive_noise_strength_label),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = primaryTextColor,
+                    )
+                    badge()
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        modifier = Modifier.weight(1f),
+                        text = stringResource(R.string.adaptive_noise_strength_label),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = primaryTextColor,
+                    )
+                    badge()
+                }
+            }
         }
 
         // Apple-style center-detented track + elevated white thumb
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
+                .height(48.dp)
+                .semantics {
+                    contentDescription = sliderLabel
+                    stateDescription = stateLabel
+                    progressBarRangeInfo = ProgressBarRangeInfo(draftLevel.toFloat(), 0f..100f)
+                    if (enabled) {
+                        setProgress { next ->
+                            val level = snapAdaptiveLevel(next.roundToInt().coerceIn(0, 100))
+                            if (level == draftLevel) return@setProgress false
+                            selectPreset(level)
+                            true
+                        }
+                    } else disabled()
+                }
                 .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
@@ -244,7 +284,7 @@ fun AdaptiveNoiseControl(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(modifier = Modifier.fillMaxWidth().height(36.dp)) {
+            Canvas(modifier = Modifier.fillMaxWidth().height(48.dp)) {
                 val centerY = size.height / 2f
                 val trackHeight = 6.dp.toPx()
                 val startX = thumbRadiusPx
@@ -319,7 +359,6 @@ fun AdaptiveNoiseControl(
             }
         }
 
-        Spacer(Modifier.height(4.dp))
 
         // Three Apple iOS 18 anchor labels — tappable for effortless one-tap positioning
         Row(
@@ -331,7 +370,7 @@ fun AdaptiveNoiseControl(
                 text = stringResource(R.string.adaptive_noise_anchor_less_noise),
                 highlighted = draftLevel >= 55,
                 enabled = enabled,
-                highlightColor = if (darkGlass) Color.White else accent,
+                highlightColor = highlightInk,
                 idleColor = secondaryTextColor,
                 onClick = { selectPreset(100) },
             )
@@ -339,7 +378,7 @@ fun AdaptiveNoiseControl(
                 text = stringResource(R.string.adaptive_noise_anchor_default),
                 highlighted = draftLevel in 46..54,
                 enabled = enabled,
-                highlightColor = if (darkGlass) Color.White else accent,
+                highlightColor = highlightInk,
                 idleColor = secondaryTextColor,
                 onClick = { selectPreset(50) },
             )
@@ -347,7 +386,7 @@ fun AdaptiveNoiseControl(
                 text = stringResource(R.string.adaptive_noise_anchor_more_noise),
                 highlighted = draftLevel <= 45,
                 enabled = enabled,
-                highlightColor = if (darkGlass) Color.White else accent,
+                highlightColor = highlightInk,
                 idleColor = secondaryTextColor,
                 onClick = { selectPreset(0) },
             )

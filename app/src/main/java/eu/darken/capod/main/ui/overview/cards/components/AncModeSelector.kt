@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -85,8 +84,8 @@ enum class AncSelectorStyle {
     COMPACT,
 }
 
-private val CompactTrackShape = RoundedCornerShape(18.dp)
-private val CompactThumbShape = RoundedCornerShape(14.dp)
+private val CompactTrackShape = AppleCardMetrics.InnerShape
+private val CompactThumbShape = AppleCardMetrics.SmallShape
 private val CompactTrackInset = 4.dp
 private val CompactTrackHeight = 46.dp
 private val CollapsedSlotWidth = 50.dp
@@ -110,7 +109,7 @@ internal fun orderAncModesForDisplay(
 /**
  * Unified listening-mode picker supporting:
  * - [AncSelectorStyle.EXPANDED]: equal-width vertical icon+label slots with spring sliding pill
- *   (72dp min height, 24dp icons, always-visible 13/17sp labels, Reduce Motion support).
+ *   (56dp min height, 24dp icons, always-visible 13/17sp labels, Reduce Motion support).
  * - [AncSelectorStyle.COMPACT]: single-row pill with sliding active label.
  *
  * Accepts a nullable [currentMode]: when `currentMode == null` and `pendingMode == null`, zero
@@ -170,7 +169,7 @@ private fun ExpandedAncModeSelector(
     val requestedMode = pendingMode ?: currentMode
     val requestedIndex = requestedMode?.let { orderedModes.indexOf(it) } ?: -1
     val targetIndex = if (requestedIndex >= 0) requestedIndex else currentIndex
-    val isPending = pendingMode != null && pendingMode != currentMode
+    val isPending = pendingMode != null && requestedIndex >= 0 && pendingMode != currentMode
     val hasHighlight = targetIndex >= 0
 
     val lastKnownIndex = remember { mutableIntStateOf(targetIndex.coerceAtLeast(0)) }
@@ -197,39 +196,34 @@ private fun ExpandedAncModeSelector(
         1f
     }
 
-    val containerBg = when {
-        darkGlass -> Color.White.copy(alpha = 0.08f)
-        palette.isDark -> palette.recessedTrack
-        else -> palette.recessedTrack
+    val containerBg = if (darkGlass) Color.White.copy(alpha = 0.08f) else palette.recessedTrack
+    val selectedColor = if (darkGlass) Color.White else palette.selectedContainer
+    val pendingBorderColor = if (darkGlass) Color.White else palette.accent
+    val pendingPillBg = if (darkGlass) {
+        Color.White.copy(alpha = pendingPulse * 0.5f)
+    } else {
+        palette.softTintContainer.copy(alpha = (pendingPulse + 0.50f).coerceAtMost(0.95f))
     }
-    val confirmedPillBg = when {
-        darkGlass -> Color.White.copy(alpha = 0.94f)
-        palette.isDark -> palette.accent
-        else -> palette.accent
-    }
-    val pendingPillBg = when {
-        darkGlass -> Color.White.copy(alpha = pendingPulse)
-        else -> palette.accent.copy(alpha = pendingPulse)
-    }
-    val pendingBorderColor = if (darkGlass) Color.White.copy(alpha = 0.85f) else palette.accent
     val activeInk = when {
-        darkGlass && !isPending -> Color(0xFF141416)
-        darkGlass && isPending -> Color.White
-        isPending -> palette.accent
-        else -> Color.White
+        isPending -> if (darkGlass) Color.White else palette.accentInk
+        darkGlass -> Color(0xFF141416)
+        else -> palette.onSelectedContainer
     }
-    val idleInk = when {
-        darkGlass -> Color.White.copy(alpha = 0.72f)
-        else -> palette.secondaryInk
-    }
-
-    val waitingDesc = stringResource(R.string.anc_mode_waiting_confirm, "")
+    val pendingPreviousInk = if (darkGlass) Color.White else palette.accentInk
+    val idleInk = if (darkGlass) Color.White.copy(alpha = 0.72f) else palette.secondaryInk
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (!darkGlass) {
+                    Modifier.border(0.6.dp, palette.separator, AppleCardMetrics.InnerShape)
+                } else {
+                    Modifier
+                }
+            )
             .then(if (enabled) Modifier else Modifier.alpha(0.55f)),
-        shape = AppleCardMetrics.OuterShape,
+        shape = AppleCardMetrics.InnerShape,
         color = containerBg,
         tonalElevation = 0.dp,
     ) {
@@ -267,20 +261,20 @@ private fun ExpandedAncModeSelector(
                         .then(
                             if (!isPending && !darkGlass && !palette.isDark) {
                                 Modifier.shadow(
-                                    elevation = 4.dp,
-                                    shape = AppleCardMetrics.InnerShape,
-                                    ambientColor = Color(0x28000000),
-                                    spotColor = Color(0x28000000),
+                                    elevation = 2.dp,
+                                    shape = AppleCardMetrics.SmallShape,
+                                    ambientColor = Color(0x16000000),
+                                    spotColor = Color(0x16000000),
                                 )
                             } else {
                                 Modifier
                             }
                         )
-                        .clip(AppleCardMetrics.InnerShape)
-                        .background(if (isPending) pendingPillBg else confirmedPillBg)
+                        .clip(AppleCardMetrics.SmallShape)
+                        .background(if (isPending) pendingPillBg else selectedColor)
                         .then(
                             if (isPending) {
-                                Modifier.border(1.5.dp, pendingBorderColor, AppleCardMetrics.InnerShape)
+                                Modifier.border(1.5.dp, pendingBorderColor, AppleCardMetrics.SmallShape)
                             } else {
                                 Modifier
                             }
@@ -309,9 +303,10 @@ private fun ExpandedAncModeSelector(
                         val isSelected = hasHighlight && index == targetIndex
                         val isPendingSlot = isPending && index == targetIndex
                         val label = stringResource(mode.shortLabelRes())
+                        val waitingDesc = stringResource(R.string.anc_mode_waiting_confirm, label)
                         val targetTint = when {
                             isSelected -> activeInk
-                            isPending && index == currentIndex -> if (darkGlass) Color.White else palette.accent
+                            isPending && index == currentIndex -> pendingPreviousInk
                             else -> idleInk
                         }
                         val tint by animateColorAsState(
@@ -325,9 +320,9 @@ private fun ExpandedAncModeSelector(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .heightIn(min = AppleCardMetrics.ExpandedModeControlMinHeight)
-                                .clip(AppleCardMetrics.InnerShape)
+                                .clip(AppleCardMetrics.SmallShape)
                                 .selectable(
-                                    selected = isSelected,
+                                    selected = index == currentIndex,
                                     enabled = enabled,
                                     role = Role.RadioButton,
                                     onClick = {
@@ -341,7 +336,7 @@ private fun ExpandedAncModeSelector(
                                         stateDescription = waitingDesc
                                     }
                                 }
-                                .padding(horizontal = 4.dp, vertical = 10.dp),
+                                .padding(horizontal = 2.dp, vertical = 5.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -351,17 +346,23 @@ private fun ExpandedAncModeSelector(
                                 tint = tint,
                                 modifier = Modifier.size(24.dp),
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(3.dp))
+                            val canWrap = label.contains(' ')
+                            val slotLabelSize = if (!canWrap && label.length >= 10 && slotWidth < 92.dp) {
+                                11.5.sp
+                            } else {
+                                labelFontSize
+                            }
                             Text(
                                 text = label,
                                 style = AppleTypography.ModeLabel.copy(
-                                    fontSize = labelFontSize,
+                                    fontSize = slotLabelSize,
                                     lineHeight = labelLineHeight,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                 ),
                                 color = tint,
-                                maxLines = 1,
-                                softWrap = false,
+                                maxLines = if (canWrap) 2 else 1,
+                                softWrap = canWrap,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.clearAndSetSemantics { },
@@ -390,7 +391,7 @@ private fun CompactAncModeSelector(
     val currentIndex = currentMode?.let { orderedModes.indexOf(it) } ?: -1
     val requestedIndex = (pendingMode ?: currentMode)?.let { orderedModes.indexOf(it) } ?: -1
     val targetIndex = if (requestedIndex >= 0) requestedIndex else currentIndex
-    val isPending = pendingMode != null && pendingMode != currentMode
+    val isPending = pendingMode != null && requestedIndex >= 0 && pendingMode != currentMode
 
     val lastKnownIndex = remember { mutableIntStateOf(targetIndex.coerceAtLeast(0)) }
     val thumbIndex = if (targetIndex >= 0) targetIndex else lastKnownIndex.intValue
@@ -423,8 +424,8 @@ private fun CompactAncModeSelector(
     val palette = AppleTokens.palette
     val hapticView = currentHapticView()
     val accent = palette.accent
-    val thumbBg = if (palette.isDark) Color(0xFF3A3A3D) else Color.White
-    val activeContent = accent
+    val thumbBg = palette.selectedContainer
+    val activeContent = if (isPending) palette.accentInk else palette.onSelectedContainer
     val idleContent = palette.secondaryInk
 
     Surface(
@@ -491,10 +492,11 @@ private fun CompactAncModeSelector(
                         reveal = reveals[index],
                         width = widths[index],
                         contentColor = when {
-                            isPending && index == currentIndex -> accent
+                            isPending && index == currentIndex -> palette.accentInk
                             else -> lerp(idleContent, activeContent, reveals[index])
                         },
-                        selected = index == targetIndex,
+                        selected = index == currentIndex,
+                        pending = isPending && index == targetIndex,
                         enabled = enabled,
                         onClick = {
                             PodTideHaptics.toggle(hapticView, true)
@@ -515,9 +517,11 @@ private fun AncModeSlot(
     width: Dp,
     contentColor: Color,
     selected: Boolean,
+    pending: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val waitingDesc = stringResource(R.string.anc_mode_waiting_confirm, label)
     Box(
         modifier = Modifier
             .width(width)
@@ -529,7 +533,10 @@ private fun AncModeSlot(
                 role = Role.RadioButton,
                 onClick = onClick,
             )
-            .semantics { contentDescription = label }
+            .semantics {
+                contentDescription = label
+                if (pending) stateDescription = waitingDesc
+            }
             .clipToBounds(),
         contentAlignment = Alignment.Center,
     ) {

@@ -15,13 +15,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AccountTree
@@ -67,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import eu.darken.capod.R
 import eu.darken.capod.common.BuildConfigWrap
+import eu.darken.capod.common.appleui.AppleCardMetrics
 import eu.darken.capod.common.appleui.AppleGroupedSection
 import eu.darken.capod.common.appleui.AppleIconBadge
 import eu.darken.capod.common.appleui.AppleInsetDivider
@@ -74,6 +73,7 @@ import eu.darken.capod.common.appleui.AppleNavigationRow
 import eu.darken.capod.common.appleui.ApplePageHeader
 import eu.darken.capod.common.appleui.AppleSwitchRow
 import eu.darken.capod.common.appleui.AppleTokens
+import eu.darken.capod.common.appleui.oceanSlateBackdrop
 import eu.darken.capod.common.locale.AppLanguage
 import eu.darken.capod.common.settings.ThemeColorSelectorDialog
 import eu.darken.capod.common.theming.ThemeColor
@@ -182,10 +182,10 @@ fun PodTideSettingsTab(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.canvas)
+            .oceanSlateBackdrop(palette)
             .statusBarsPadding(),
         contentPadding = PaddingValues(
-            top = 4.dp,
+            top = 6.dp,
             bottom = bottomContentPadding.calculateBottomPadding() + 96.dp,
         ),
     ) {
@@ -209,7 +209,7 @@ fun PodTideSettingsTab(
                             contentDescription = null,
                             modifier = Modifier
                                 .size(50.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(AppleCardMetrics.SmallShape)
                                 .background(palette.recessedTrack)
                                 .padding(4.dp),
                             contentScale = ContentScale.Fit,
@@ -239,7 +239,7 @@ fun PodTideSettingsTab(
                             Icon(
                                 imageVector = Icons.Rounded.Info,
                                 contentDescription = stringResource(R.string.podtide_device_details),
-                                tint = palette.accent,
+                                tint = palette.accentInk,
                                 modifier = Modifier.size(22.dp),
                             )
                         }
@@ -288,7 +288,8 @@ fun PodTideSettingsTab(
                 AppleGroupedSection(title = stringResource(R.string.podtide_section_notifications)) {
                     AppleSwitchRow(
                         title = stringResource(R.string.settings_monitor_live_battery_label),
-                        subtitle = stringResource(R.string.podtide_live_battery_connected_only_desc),
+                        subtitle = stringResource(R.string.podtide_cue_notif_live_battery),
+                        infoText = stringResource(R.string.podtide_live_battery_connected_only_desc),
                         checked = generalState.showLiveBatteryInNotification,
                         onCheckedChange = onShowLiveBatteryInNotificationChanged,
                         icon = Icons.Rounded.BatteryStd,
@@ -297,7 +298,8 @@ fun PodTideSettingsTab(
                     AppleInsetDivider()
                     AppleSwitchRow(
                         title = stringResource(R.string.settings_monitor_idle_notification_label),
-                        subtitle = stringResource(R.string.settings_monitor_idle_notification_description),
+                        subtitle = stringResource(R.string.podtide_cue_notif_idle),
+                        infoText = stringResource(R.string.settings_monitor_idle_notification_description),
                         checked = generalState.showIdleNotification,
                         onCheckedChange = onShowIdleNotificationChanged,
                         icon = Icons.Rounded.Notifications,
@@ -307,7 +309,7 @@ fun PodTideSettingsTab(
                         AppleInsetDivider()
                         AppleSwitchRow(
                             title = stringResource(R.string.settings_monitor_connected_notification_label),
-                            subtitle = stringResource(R.string.settings_monitor_connected_notification_description),
+                            infoText = stringResource(R.string.settings_monitor_connected_notification_description),
                             checked = generalState.showConnectedNotification,
                             onCheckedChange = onShowConnectedNotificationChanged,
                             icon = Icons.Rounded.Notifications,
@@ -317,7 +319,7 @@ fun PodTideSettingsTab(
                             AppleInsetDivider()
                             AppleSwitchRow(
                                 title = stringResource(R.string.settings_keep_notification_after_disconnect_label),
-                                subtitle = stringResource(R.string.settings_keep_notification_after_disconnect_description),
+                                infoText = stringResource(R.string.settings_keep_notification_after_disconnect_description),
                                 checked = generalState.keepNotificationAfterDisconnect,
                                 onCheckedChange = onKeepNotificationAfterDisconnectChanged,
                                 icon = Icons.Rounded.Notifications,
@@ -418,7 +420,7 @@ fun PodTideSettingsTab(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         AppleIconBadge(icon = Icons.Rounded.Tune, containerColor = palette.slateBadge)
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = stringResource(R.string.podtide_ble_compat_toggle),

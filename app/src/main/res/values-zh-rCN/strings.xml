@@ -38,7 +38,7 @@
     <string name="settings_autopause_description">摘下耳机时暂停音频。</string>
     <string name="settings_autopplay_label">自动播放</string>
     <string name="settings_autoplay_description">重新戴上耳机时恢复播放，但仅限于此前由“自动暂停”暂停的音频。你手动暂停的音频（通过手机、AirPods 耳机柄或睡眠模式）会保持暂停。</string>
-    <string name="settings_start_music_on_wear_label">戴上耳机时播放音乐</string>
+    <string name="settings_start_music_on_wear_label">佩戴时播放音乐</string>
     <string name="settings_start_music_on_wear_description">每次戴上耳机都尝试播放音乐，即使此前曾手动暂停。</string>
     <string name="settings_eardetection_info_description">如果佩戴检测只对一只耳机有效，这是 Apple 的限制。系统只能检测作为麦克风使用的“主耳机”。可在 Apple 设备的“设置 → 蓝牙 → AirPods → 麦克风”中配置。</string>
     <string name="settings_autoconnect_label">自动连接</string>
@@ -59,7 +59,7 @@
     <string name="settings_popup_status_label">耳机状态弹窗</string>
     <string name="settings_popup_status_description">打开耳机盒或耳机新连接时显示电量弹窗，持续连接期间不重复显示。</string>
     <string name="settings_popup_info_not_in_app">仅在你未打开本应用时显示弹窗。</string>
-    <string name="settings_companion_wake_label">系统后台唤醒（实验）</string>
+    <string name="settings_companion_wake_label">后台唤醒</string>
     <string name="settings_companion_wake_description">让系统在这台耳机出现时唤醒 PodTide，即使应用进程已被清理。需要一次性系统确认，仅 Android 13 及以上可用；厂商省电策略仍可能延迟或拦截。</string>
     <string name="settings_companion_wake_associated">已关联</string>
     <string name="settings_companion_wake_not_associated">未关联</string>
@@ -225,14 +225,14 @@
     <string name="battery_state_low_cd">电量低</string>
     <string name="battery_state_critical_cd">电量极低</string>
     <plurals name="battery_case_charges_approx">
-        <item quantity="other">充电盒约可为双耳机充满电 %d 次</item>
+        <item quantity="other">充电盒约可充满 %d 次</item>
     </plurals>
     <plurals name="battery_case_charges_at_least">
-        <item quantity="other">充电盒至少可为双耳机充满电 %d 次</item>
+        <item quantity="other">充电盒至少可充满 %d 次</item>
     </plurals>
-    <string name="battery_case_charges_less_than_one">充电盒剩余电量不足以为双耳机充满电一次</string>
-    <string name="battery_case_charges_empty">充电盒电量已耗尽，无法再为耳机充电</string>
-    <string name="battery_case_charges_uncertain">无法确定充电盒还能为双耳机充满电几次</string>
+    <string name="battery_case_charges_less_than_one">充电盒剩余电量不足 1 次充满</string>
+    <string name="battery_case_charges_empty">充电盒电量已耗尽</string>
+    <string name="battery_case_charges_uncertain">充电盒可充次数待估算</string>
     <string name="battery_case_charges_state_enough_cd">足够充满电一次</string>
     <string name="battery_case_charges_state_not_enough_cd">不足以充满电一次</string>
     <string name="battery_case_charges_state_uncertain_cd">可能不足以充满电一次</string>
@@ -274,10 +274,10 @@
     <string name="headset_being_worn_label">佩戴中</string>
     <string name="headset_not_being_worn_label">未佩戴</string>
     <string name="pods_case_unknown_state">状态未知</string>
-    <string name="battery_cached_label">上次已知状态 \u00B7 %s</string>
-    <string name="battery_time_remaining_format_hm">%1$d 小时 %2$d 分钟</string>
-    <string name="battery_time_remaining_format_h">%1$d 小时</string>
-    <string name="battery_time_remaining_format_m">%1$d 分钟</string>
+    <string name="battery_cached_label">上次更新 \u00B7 %s</string>
+    <string name="battery_time_remaining_format_hm">%1$d小时%2$d分</string>
+    <string name="battery_time_remaining_format_h">%1$d小时</string>
+    <string name="battery_time_remaining_format_m">%1$d分</string>
     <string name="permission_post_notifications_label">显示通知</string>
     <string name="permission_post_notifications_description">"允许 PodTide 显示有关 AirPods 的通知，例如连接时的当前状态。"</string>
     <string name="profiles_empty_title">尚未设置耳机配置</string>

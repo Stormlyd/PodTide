@@ -38,8 +38,8 @@ fun AppleSwitch(
 ) {
     val palette = AppleTokens.palette
     val hapticView = currentHapticView()
-    val resolvedOnColor = activeTrackColor ?: palette.signalGreen
-    val offTrackColor = if (palette.isDark) Color(0xFF39393D) else Color(0xFFE5E5EA)
+    val resolvedOnColor = activeTrackColor ?: palette.accent
+    val offTrackColor = if (palette.isDark) Color(0xFF28394C) else Color(0xFFCFDCE8)
 
     val trackColor by animateColorAsState(
         targetValue = if (checked) resolvedOnColor else offTrackColor,
@@ -83,10 +83,10 @@ fun AppleSwitch(
                 .offset(x = thumbOffset)
                 .size(26.dp)
                 .shadow(
-                    elevation = if (palette.isDark) 2.dp else 3.dp,
+                    elevation = 2.dp,
                     shape = CircleShape,
-                    ambientColor = Color(0x33000000),
-                    spotColor = Color(0x33000000),
+                    ambientColor = Color(0x28000000),
+                    spotColor = Color(0x28000000),
                 )
                 .clip(CircleShape)
                 .background(Color.White),
